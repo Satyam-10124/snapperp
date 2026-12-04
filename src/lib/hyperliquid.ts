@@ -2,6 +2,44 @@ import { ExchangeClient, HttpTransport, InfoClient } from "@nktkas/hyperliquid";
 import { type Address, type WalletClient } from "viem";
 import { generatePrivateKey, privateKeyToAccount, type PrivateKeyAccount } from "viem/accounts";
 import { formatHlPrice, type ComputedScalpPlan } from "./wall-scanner";
+import type { Eip1193Provider } from "./wallet";
+
+/**
+ * Ensures any mobile wallet (MetaMask Mobile, Rabby, WalletConnect, Privy embedded wallet)
+ * is switched to Arbitrum One (0xa4b1) BEFORE EIP-712 HyperliquidSignTransaction actions
+ * (approveAgent, approveBuilderFee, setReferrer, withdraw3) so chainId mismatch NEVER fails!
+ */
+async function ensureArbitrumChain(provider?: Eip1193Provider | null): Promise<void> {
+  if (!provider?.request) return;
+  try {
+    const cur = (await provider.request({ method: "eth_chainId" })) as string | number;
+    const curNum = typeof cur === "string" ? parseInt(cur, 16) : Number(cur);
+    if (curNum === 42161) return;
+    await provider.request({
+      method: "wallet_switchEthereumChain",
+      params: [{ chainId: "0xa4b1" }],
+    });
+  } catch (err: any) {
+    if (err?.code === 4902) {
+      try {
+        await provider.request({
+          method: "wallet_addEthereumChain",
+          params: [
+            {
+              chainId: "0xa4b1",
+              chainName: "Arbitrum One",
+              nativeCurrency: { name: "ETH", symbol: "ETH", decimals: 18 },
+              rpcUrls: ["https://arb1.arbitrum.io/rpc"],
+              blockExplorerUrls: ["https://arbiscan.io"],
+            },
+          ],
+        });
+      } catch {
+        // non-fatal for wallets that sign typedData without chain switch
+      }
+    }
+  }
+}
 
 const ZERO_ADDR = "0x0000000000000000000000000000000000000000";
 const PERSISTED_AGENT_KEY = "snapperp_hl_agent_v2";
@@ -210,10 +248,12 @@ export async function fetchRealHlAccount(
  * 3) Approves SnapPerp's 3 bps Builder Code if not yet approved
  */
 export async function enableOneTapTrading(
+  provider: Eip1193Provider | null,
   walletClient: WalletClient,
   masterAddr: Address,
   needsBuilderApproval: boolean
-): Promise<Address> {
+): Promise<{ agentAddress: Address; builderApproved: boolean }> {
+  await ensureArbitrumChain(provider);
   const masterExch = new ExchangeClient({ transport, wallet: walletClient as any });
   const pk = generatePrivateKey();
   const agentAcc = privateKeyToAccount(pk);
@@ -224,18 +264,30 @@ export async function enableOneTapTrading(
   });
   saveSessionAgent(masterAddr, pk);
 
+  let builderApproved = !needsBuilderApproval;
   if (needsBuilderApproval && BUILDER_ADDRESS !== ZERO_ADDR) {
-    const pctRate = `${(BUILDER_FEE_BPS / 100).toFixed(2)}%`;
-    await masterExch.approveBuilderFee({
-      maxFeeRate: pctRate,
-      builder: BUILDER_ADDRESS,
-    });
+    try {
+      const pctRate = `${(BUILDER_FEE_BPS / 100).toFixed(2)}%`;
+      await masterExch.approveBuilderFee({
+        maxFeeRate: pctRate,
+        builder: BUILDER_ADDRESS,
+      });
+      builderApproved = true;
+    } catch {
+      // Agent is already approved and saved; don't block 1-Tap trading if user skips 2nd mobile prompt
+      builderApproved = false;
+    }
   }
-  return agentAcc.address;
+  return { agentAddress: agentAcc.address, builderApproved };
 }
 
-export async function transferSpotToPerp(walletClient: WalletClient, amountUsd: number): Promise<void> {
+export async function transferSpotToPerp(
+  provider: Eip1193Provider | null,
+  walletClient: WalletClient,
+  amountUsd: number
+): Promise<void> {
   if (amountUsd <= 0) throw new Error("Amount must be positive");
+  await ensureArbitrumChain(provider);
   const exch = new ExchangeClient({ transport, wallet: walletClient as any });
   await exch.usdClassTransfer({
     amount: amountUsd.toFixed(2),
@@ -243,17 +295,24 @@ export async function transferSpotToPerp(walletClient: WalletClient, amountUsd: 
   });
 }
 
-export async function bindSnapPerpReferrer(walletClient: WalletClient, code = DEFAULT_REFERRAL_CODE): Promise<void> {
+export async function bindSnapPerpReferrer(
+  provider: Eip1193Provider | null,
+  walletClient: WalletClient,
+  code = DEFAULT_REFERRAL_CODE
+): Promise<void> {
+  await ensureArbitrumChain(provider);
   const exch = new ExchangeClient({ transport, wallet: walletClient as any });
   await exch.setReferrer({ code: code.trim().toUpperCase() });
 }
 
 export async function withdrawUsdcFromHyperliquid(
+  provider: Eip1193Provider | null,
   walletClient: WalletClient,
   destination: Address,
   amountUsd: number
 ): Promise<void> {
   if (amountUsd < 2) throw new Error("Minimum Hyperliquid withdrawal is $2 USDC.");
+  await ensureArbitrumChain(provider);
   const exch = new ExchangeClient({ transport, wallet: walletClient as any });
   await exch.withdraw3({
     destination,
@@ -282,8 +341,17 @@ export interface RealTradeSettlement {
   closedAt: number;
 }
 
-/** Fast 2-second Hyperliquid allMids price feed for live chart ticking & real-time uPnL */
+/** Ultra-fast 2-second same-origin /api/mids covering ALL 18 assets (Crypto + XAU + XAG + NVDA/TSLA!) */
 export async function fetchFastHlMids(): Promise<Record<string, number> | null> {
+  try {
+    const r = await fetch("/api/mids");
+    if (r.ok) {
+      const j = await r.json();
+      if (j?.mids && Object.keys(j.mids).length > 0) return j.mids as Record<string, number>;
+    }
+  } catch {
+    // fallback to direct HL allMids
+  }
   const raw = await hlInfoRaw<Record<string, string>>({ type: "allMids" });
   if (!raw) return null;
   const out: Record<string, number> = {};

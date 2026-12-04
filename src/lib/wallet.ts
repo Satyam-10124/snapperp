@@ -188,13 +188,12 @@ export async function connectWalletConnect(): Promise<ConnectedWalletSession> {
   };
 }
 
-/** Silently restores wallet session on page reload (ZERO popup!) */
+/** Silently restores wallet session on page reload OR auto-connects inside mobile wallet browsers! */
 export async function restoreWalletSession(): Promise<ConnectedWalletSession | null> {
   const meta = readPersistedSessionMeta();
-  if (!meta) return null;
 
   try {
-    if (meta.connector === "walletconnect") {
+    if (meta?.connector === "walletconnect") {
       const wcProvider = await getOrInitWalletConnectProvider();
       if (wcProvider.session && wcProvider.accounts?.length) {
         const address = wcProvider.accounts[0] as Address;
@@ -214,7 +213,7 @@ export async function restoreWalletSession(): Promise<ConnectedWalletSession | n
     await new Promise((r) => setTimeout(r, 180));
 
     let provider: Eip1193Provider | undefined;
-    if (meta.connector === "eip6963" && meta.rdns) {
+    if (meta?.connector === "eip6963" && meta.rdns) {
       provider = discoveredMap.get(meta.rdns)?.provider;
     }
     if (!provider) {
@@ -222,16 +221,19 @@ export async function restoreWalletSession(): Promise<ConnectedWalletSession | n
     }
     if (!provider) return null;
 
+    // Works both when restoring prior session AND when opened inside MetaMask/Phantom/Rabby mobile browser!
     const accounts = (await provider.request({ method: "eth_accounts" })) as string[];
     if (!accounts?.length) return null;
     const address = accounts[0] as Address;
+    const connector = meta?.connector || "injected";
+    const walletName = meta?.walletName || detectLegacyWalletName();
     return {
       address,
       walletClient: buildClient(address, provider),
       provider,
-      connector: meta.connector,
-      walletName: meta.walletName || detectLegacyWalletName(),
-      rdns: meta.rdns,
+      connector,
+      walletName,
+      rdns: meta?.rdns,
     };
   } catch {
     return null;

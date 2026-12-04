@@ -375,13 +375,65 @@ function validateLighterAuth(body) {
   return { accIdx, keyIdx, pk };
 }
 
-// ─── UNIFIED 5-PILLAR INSTITUTIONAL ENGINE (/api/walls) ───
+// ─── ULTRA-FAST 2-SECOND ALL-18-ASSET LIVE MIDS CACHE (Crypto + XAU + XAG + US Stocks!) ───
+let midsCache = { updatedAt: 0, mids: {} };
+let midsInFlight = null;
+
+async function refreshFastMids() {
+  if (midsInFlight) return midsInFlight;
+  midsInFlight = (async () => {
+    const [nativeMids, xyzMeta] = await Promise.all([
+      hlPost({ type: "allMids" }),
+      hlPost({ type: "metaAndAssetCtxs", dex: "xyz" }),
+    ]);
+    const next = { ...midsCache.mids };
+    if (nativeMids && typeof nativeMids === "object") {
+      for (const a of WATCH_ASSETS) {
+        if (!a.hlDex && nativeMids[a.hlCoin]) {
+          const p = Number(nativeMids[a.hlCoin]);
+          if (Number.isFinite(p) && p > 0) next[a.symbol] = p;
+        }
+      }
+    }
+    if (Array.isArray(xyzMeta) && xyzMeta.length === 2) {
+      const uni = xyzMeta[0]?.universe || [];
+      const ctxs = xyzMeta[1] || [];
+      const xyzByCoin = new Map();
+      uni.forEach((u, i) => {
+        const px = Number(ctxs[i]?.midPx || ctxs[i]?.markPx || 0);
+        if (px > 0) xyzByCoin.set(u.name, px);
+      });
+      for (const a of WATCH_ASSETS) {
+        if (a.hlDex === "xyz" && xyzByCoin.has(a.hlCoin)) {
+          next[a.symbol] = xyzByCoin.get(a.hlCoin);
+        }
+      }
+    }
+    midsCache = { updatedAt: Date.now(), mids: next };
+    return midsCache;
+  })().finally(() => {
+    midsInFlight = null;
+  });
+  return midsInFlight;
+}
+
+// ─── UNIFIED 5-PILLAR INSTITUTIONAL ENGINE (/api/walls · Stale-While-Revalidate <5ms!) ───
 let wallsCache = null;
 let wallsCacheAt = 0;
 let wallsInFlight = null;
 
 async function fetchUnifiedWalls() {
-  if (wallsCache && Date.now() - wallsCacheAt < 8_000) return wallsCache;
+  const age = Date.now() - wallsCacheAt;
+  if (wallsCache && age < 10_000) return wallsCache;
+  // Stale-While-Revalidate: return warm RAM snapshot in <5ms while refreshing silently in background!
+  if (wallsCache && age < 90_000) {
+    if (!wallsInFlight) void computeUnifiedWalls().catch(() => {});
+    return wallsCache;
+  }
+  return computeUnifiedWalls();
+}
+
+async function computeUnifiedWalls() {
   if (wallsInFlight) return wallsInFlight;
 
   wallsInFlight = (async () => {
@@ -650,6 +702,17 @@ const server = http.createServer(async (req, res) => {
 
     if (url.pathname === "/api/walls") {
       return sendJson(res, 200, await fetchUnifiedWalls());
+    }
+
+    if (url.pathname === "/api/mids") {
+      if (Date.now() - midsCache.updatedAt > 2500) {
+        if (Object.keys(midsCache.mids).length > 0) {
+          void refreshFastMids().catch(() => {});
+        } else {
+          await refreshFastMids();
+        }
+      }
+      return sendJson(res, 200, midsCache);
     }
 
     if (url.pathname === "/api/candles") {
@@ -1088,5 +1151,13 @@ asyncio.run(main())
 });
 
 server.listen(PORT, "0.0.0.0", () => {
-  console.log(`[SnapPerp] Live on http://0.0.0.0:${PORT} (5-Pillar Quant v5.0 · 18 Assets · SQLite WAL)`);
+  console.log(`[SnapPerp] Live on http://0.0.0.0:${PORT} (5-Pillar Quant v5.1 · SWR Zero-Latency · 18 Assets · SQLite WAL)`);
+  // Background pre-warm so EVERY phone & desktop request hits warm RAM cache in <5ms!
+  void refreshFastMids().catch(() => {});
+  void computeUnifiedWalls().catch(() => {});
+  for (const sym of ["BTC", "HYPE", "XAU", "NVDA"]) {
+    void fetchCandles(sym, "5m").catch(() => {});
+  }
+  setInterval(() => void refreshFastMids().catch(() => {}), 2500);
+  setInterval(() => void computeUnifiedWalls().catch(() => {}), 10_000);
 });

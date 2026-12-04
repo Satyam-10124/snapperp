@@ -7,6 +7,7 @@ export default function WalletConnectModal({
   onClose,
   discoveredWallets,
   privyAvailable,
+  privyReady,
   busy,
   onPrivyLogin,
   onSelectInjected,
@@ -16,6 +17,7 @@ export default function WalletConnectModal({
   onClose: () => void;
   discoveredWallets: DiscoveredWallet[];
   privyAvailable: boolean;
+  privyReady: boolean;
   busy: boolean;
   onPrivyLogin: () => void;
   onSelectInjected: (wallet?: DiscoveredWallet) => Promise<void>;
@@ -59,7 +61,7 @@ export default function WalletConnectModal({
         {/* HERO: Privy 1-Tap Mobile Login (Email, Google, Telegram + Embedded Wallet!) */}
         {privyAvailable && (
           <button
-            disabled={busy}
+            disabled={busy || !privyReady}
             onClick={onPrivyLogin}
             className="w-full py-3.5 px-4 rounded-[20px] bg-lemon sticker press flex items-center justify-between gap-2"
           >
@@ -69,7 +71,7 @@ export default function WalletConnectModal({
               </div>
               <div>
                 <div className="font-display font-bold text-[16px] leading-tight">
-                  1-Tap Login (Privy)
+                  {privyReady ? "1-Tap Phone Login (Privy)" : "Loading Privy Login…"}
                 </div>
                 <div className="text-[11px] font-extrabold text-ink/80">
                   Email · Google · Telegram · Auto Wallet

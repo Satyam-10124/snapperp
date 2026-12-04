@@ -86,8 +86,13 @@ export default function CandleChart({
     const el = containerRef.current;
     if (!el) return;
 
+    const initialWidth = Math.max(
+      260,
+      Math.floor(el.getBoundingClientRect().width || el.clientWidth || window.innerWidth - 48)
+    );
+
     const chart = createChart(el, {
-      width: el.clientWidth || 340,
+      width: initialWidth,
       height: chartHeight,
       layout: {
         background: { type: ColorType.Solid, color: "#FAF8FF" },
@@ -176,12 +181,20 @@ export default function CandleChart({
 
     const ro = new ResizeObserver(() => {
       if (el && chartRef.current) {
-        chartRef.current.applyOptions({ width: el.clientWidth });
+        const w = Math.floor(el.getBoundingClientRect().width || el.clientWidth);
+        if (w > 120) chartRef.current.applyOptions({ width: w });
       }
     });
     ro.observe(el);
+    const rafId = window.requestAnimationFrame(() => {
+      if (el && chartRef.current) {
+        const w = Math.floor(el.getBoundingClientRect().width || el.clientWidth);
+        if (w > 120) chartRef.current.applyOptions({ width: w });
+      }
+    });
 
     return () => {
+      window.cancelAnimationFrame(rafId);
       ro.disconnect();
       chart.remove();
       chartRef.current = null;
@@ -198,15 +211,8 @@ export default function CandleChart({
     let firstLoad = true;
     setLoading(true);
 
-    const load = async () => {
-      const raw = await fetchCandles(symbol, interval);
-      if (!alive || !candleSeriesRef.current || !volSeriesRef.current) return;
-      if (!raw.length) {
-        setLoading(false);
-        return;
-      }
-
-      // Deduplicate & sort ascending by unix timestamp seconds (strictly required by TradingView Lightweight Charts)
+    const applyBars = (raw: CandleBar[]) => {
+      if (!alive || !candleSeriesRef.current || !volSeriesRef.current || !raw.length) return;
       const bySec = new Map<number, CandleBar>();
       for (const b of raw) {
         const sec = Math.floor(b.t / 1000);
@@ -240,12 +246,36 @@ export default function CandleChart({
       });
 
       if (firstLoad && chartRef.current) {
-        const visibleCount = compact ? 36 : 70;
+        const visibleCount = compact ? 38 : 70;
         const from = Math.max(0, cData.length - visibleCount);
         chartRef.current.timeScale().setVisibleLogicalRange({ from, to: cData.length + 3 });
         firstLoad = false;
       }
       setLoading(false);
+    };
+
+    // Instant warm cache paint (<10ms on mobile!) before background refresh
+    const cacheKey = `sp_candles_${symbol}_${interval}`;
+    try {
+      const cached = sessionStorage.getItem(cacheKey);
+      if (cached) applyBars(JSON.parse(cached) as CandleBar[]);
+    } catch {
+      // ignore
+    }
+
+    const load = async () => {
+      const raw = await fetchCandles(symbol, interval);
+      if (!alive) return;
+      if (!raw.length) {
+        setLoading(false);
+        return;
+      }
+      try {
+        sessionStorage.setItem(cacheKey, JSON.stringify(raw.slice(-80)));
+      } catch {
+        // ignore quota
+      }
+      applyBars(raw);
     };
 
     load();

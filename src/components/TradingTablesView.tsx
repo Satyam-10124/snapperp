@@ -1,8 +1,9 @@
-import { useState } from "react";
-import { Share2, Trophy, Activity, Layers, ArrowUpRight, RefreshCw, CheckCircle2 } from "lucide-react";
+import { Fragment, useState } from "react";
+import { Share2, Trophy, Activity, Layers, ArrowUpRight, RefreshCw, CheckCircle2, CandlestickChart } from "lucide-react";
 import type { AssetCategory, MacroRegimeSnapshot, MarketWallSnapshot } from "../lib/wall-scanner";
 import type { DbSnapRecord, LeaderboardResponse } from "../lib/api";
 import type { LiveHlFill } from "../lib/hyperliquid";
+import CandleChart from "./CandleChart";
 import { Flame, fmtPx, fmtPnl, shortAddr } from "./Bits";
 
 type TableTab = "scanner" | "snaps" | "hlfills" | "leaderboard";
@@ -53,9 +54,11 @@ export default function TradingTablesView({
   const [subTab, setSubTab] = useState<TableTab>("scanner");
   const [snapFilter, setSnapFilter] = useState<"ALL" | "OPEN" | "WINS">("ALL");
   const [catFilter, setCatFilter] = useState<"all" | AssetCategory>("all");
+  const [chartSnapId, setChartSnapId] = useState<string | null>(null);
 
   const visibleMarkets =
     catFilter === "all" ? markets : markets.filter((m) => m.category === catFilter);
+  const marketBySym = new Map(markets.map((m) => [m.symbol, m]));
 
   // Strict dataset isolation: Practice Mode ONLY sees PAPER snaps; Real Mode ONLY sees LIVE snaps!
   const allMySnaps = [...myOpenSnaps, ...myClosedSnaps].filter((s) => s.mode === mode);
@@ -305,67 +308,96 @@ export default function TradingTablesView({
                   {filteredMySnaps.map((s) => {
                     const isOpen = s.status === "OPEN";
                     const green = s.pnlUsd >= 0;
+                    const chartOpen = chartSnapId === s.id;
+                    const mkt = marketBySym.get(s.symbol);
                     return (
-                      <tr key={s.id} className="border-b border-ink/10 hover:bg-ground/50">
-                        <td className="py-2.5 px-3">
-                          <div className="font-display font-bold text-sm flex items-center gap-1.5">
-                            {s.symbol}
-                            <span
-                              className={`text-[10px] font-extrabold px-1.5 py-0.5 rounded-full border border-ink ${
-                                s.side === "LONG" ? "bg-long-tint text-long-ink" : "bg-short-tint text-short-ink"
-                              }`}
-                            >
-                              {s.side}
-                            </span>
-                          </div>
-                          <div className="text-[10px] font-bold text-muted">
-                            {s.mode} · {timeAgo(s.closedAt || s.openedAt)} ago
-                          </div>
-                        </td>
-                        <td className="py-2.5 px-2 font-mono text-[11px]">
-                          <div>{fmtPx(s.entryPx)}</div>
-                          <div className="text-muted">
-                            {isOpen ? `TP ${fmtPx(s.tpPx)}` : `→ ${fmtPx(s.exitPx || s.entryPx)}`}
-                          </div>
-                        </td>
-                        <td className="py-2.5 px-2">
-                          {isOpen ? (
-                            <span className="px-2 py-0.5 rounded-full bg-lemon border border-ink text-[10.5px] font-extrabold">
-                              OPEN
-                            </span>
-                          ) : (
-                            <div>
-                              <div className={`font-display font-bold text-sm ${green ? "text-long-ink" : "text-short-ink"}`}>
-                                {fmtPnl(s.mode === "LIVE" && (s.feeUsd || 0) > 0 ? (s.grossPnlUsd ?? s.pnlUsd) : s.pnlUsd)}
-                              </div>
-                              <div className="text-[10px] font-mono text-muted">
-                                {s.rMultiple >= 0 ? "+" : ""}
-                                {s.rMultiple.toFixed(2)}R
-                              </div>
-                            </div>
-                          )}
-                        </td>
-                        <td className="py-2.5 px-3 text-right">
-                          <div className="inline-flex items-center gap-1.5">
-                            <button
-                              onClick={() => shareSnapOnX(s)}
-                              title="Share on X"
-                              className="px-2.5 py-1 rounded-xl bg-lemon border-2 border-ink font-extrabold text-[11px] press inline-flex items-center gap-1"
-                            >
-                              <Share2 className="w-3 h-3" /> X
-                            </button>
-                            {!isOpen && (
-                              <button
-                                onClick={() => onOpenReceipt(s)}
-                                title="Open receipt card"
-                                className="px-2 py-1 rounded-xl bg-aqua border-2 border-ink font-extrabold text-[11px] press"
+                      <Fragment key={s.id}>
+                        <tr className="border-b border-ink/10 hover:bg-ground/50">
+                          <td className="py-2.5 px-3">
+                            <div className="font-display font-bold text-sm flex items-center gap-1.5">
+                              {s.symbol}
+                              <span
+                                className={`text-[10px] font-extrabold px-1.5 py-0.5 rounded-full border border-ink ${
+                                  s.side === "LONG" ? "bg-long-tint text-long-ink" : "bg-short-tint text-short-ink"
+                                }`}
                               >
-                                <ArrowUpRight className="w-3.5 h-3.5" />
-                              </button>
+                                {s.side}
+                              </span>
+                            </div>
+                            <div className="text-[10px] font-bold text-muted">
+                              {s.mode} · {timeAgo(s.closedAt || s.openedAt)} ago
+                            </div>
+                          </td>
+                          <td className="py-2.5 px-2 font-mono text-[11px]">
+                            <div>{fmtPx(s.entryPx)}</div>
+                            <div className="text-muted">
+                              {isOpen ? `TP ${fmtPx(s.tpPx)}` : `→ ${fmtPx(s.exitPx || s.entryPx)}`}
+                            </div>
+                          </td>
+                          <td className="py-2.5 px-2">
+                            {isOpen ? (
+                              <span className="px-2 py-0.5 rounded-full bg-lemon border border-ink text-[10.5px] font-extrabold">
+                                OPEN
+                              </span>
+                            ) : (
+                              <div>
+                                <div className={`font-display font-bold text-sm ${green ? "text-long-ink" : "text-short-ink"}`}>
+                                  {fmtPnl(s.mode === "LIVE" && (s.feeUsd || 0) > 0 ? (s.grossPnlUsd ?? s.pnlUsd) : s.pnlUsd)}
+                                </div>
+                                <div className="text-[10px] font-mono text-muted">
+                                  {s.rMultiple >= 0 ? "+" : ""}
+                                  {s.rMultiple.toFixed(2)}R
+                                </div>
+                              </div>
                             )}
-                          </div>
-                        </td>
-                      </tr>
+                          </td>
+                          <td className="py-2.5 px-3 text-right">
+                            <div className="inline-flex items-center gap-1">
+                              <button
+                                onClick={() => setChartSnapId(chartOpen ? null : s.id)}
+                                title="View live TradingView chart for this snap"
+                                className={`px-2 py-1 rounded-xl border-2 border-ink font-extrabold text-[11px] press ${
+                                  chartOpen ? "bg-aqua" : "bg-white"
+                                }`}
+                              >
+                                <CandlestickChart className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                onClick={() => shareSnapOnX(s)}
+                                title="Share on X"
+                                className="px-2 py-1 rounded-xl bg-lemon border-2 border-ink font-extrabold text-[11px] press inline-flex items-center gap-1"
+                              >
+                                <Share2 className="w-3 h-3" /> X
+                              </button>
+                              {!isOpen && (
+                                <button
+                                  onClick={() => onOpenReceipt(s)}
+                                  title="Open receipt card"
+                                  className="px-2 py-1 rounded-xl bg-aqua border-2 border-ink font-extrabold text-[11px] press"
+                                >
+                                  <ArrowUpRight className="w-3.5 h-3.5" />
+                                </button>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                        {chartOpen && (
+                          <tr className="bg-ground/70 border-b-2 border-ink/20">
+                            <td colSpan={4} className="p-2.5">
+                              <CandleChart
+                                symbol={s.symbol}
+                                pxDecimals={mkt?.pxDecimals ?? 2}
+                                livePx={mkt?.livePx}
+                                entryPx={s.entryPx}
+                                slPx={s.slPx}
+                                tpPx={s.tpPx}
+                                side={s.side}
+                                compact
+                              />
+                            </td>
+                          </tr>
+                        )}
+                      </Fragment>
                     );
                   })}
                 </tbody>

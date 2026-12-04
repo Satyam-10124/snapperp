@@ -36,6 +36,8 @@ export default function WalletPlayView({
   mode,
   setMode,
   user,
+  openPaperSnaps,
+  mids,
   closedSnaps,
   walletAddress,
   walletName,
@@ -62,6 +64,8 @@ export default function WalletPlayView({
   mode: "PAPER" | "LIVE";
   setMode: (m: "PAPER" | "LIVE") => void;
   user: DbUserProfile | null;
+  openPaperSnaps: DbSnapRecord[];
+  mids: Record<string, number>;
   closedSnaps: DbSnapRecord[];
   walletAddress: string | null;
   walletName: string | null;
@@ -115,9 +119,28 @@ export default function WalletPlayView({
   const bestStreak = user?.bestStreak ?? 0;
   const level = getLevelInfo(xp);
 
-  // Strictly isolated datasets by mode!
+  // Strictly isolated real-math metrics by mode!
   const modeSnaps = closedSnaps.filter((t) => t.mode === mode);
   const modeWins = modeSnaps.filter((t) => t.pnlUsd > 0);
+  const modeLosses = modeSnaps.filter((t) => t.pnlUsd <= 0);
+  const grossWinsUsd = modeWins.reduce((a, t) => a + t.pnlUsd, 0);
+  const grossLossUsd = Math.abs(modeLosses.reduce((a, t) => a + t.pnlUsd, 0));
+  const profitFactor =
+    grossLossUsd > 0 ? (grossWinsUsd / grossLossUsd).toFixed(2) : grossWinsUsd > 0 ? "∞" : "0.00";
+  const avgR = modeSnaps.length
+    ? (modeSnaps.reduce((a, t) => a + (t.rMultiple || 0), 0) / modeSnaps.length).toFixed(2)
+    : "0.00";
+  const winRatePct = modeSnaps.length ? Math.round((modeWins.length / modeSnaps.length) * 100) : 0;
+
+  // Real-time live paper equity = cash + live open uPnL (computed from real live 2s mids!)
+  const paperOpenUpnl = openPaperSnaps.reduce((sum, p) => {
+    const px = mids[p.symbol] || p.entryPx;
+    return sum + (p.side === "LONG" ? px - p.entryPx : p.entryPx - px) * p.size;
+  }, 0);
+  const paperMarginUsed = openPaperSnaps.reduce((sum, p) => sum + p.notionalUsd / 10, 0);
+  const paperLiveEquity = paperCash + paperOpenUpnl;
+  const paperFreeMargin = Math.max(0, paperLiveEquity - paperMarginUsed);
+
   const recent3 = modeSnaps.slice(0, UNLOCK_WINS);
   const parsedAmount = Number(amountStr) || 0;
 
@@ -254,10 +277,50 @@ export default function WalletPlayView({
       </div>
 
       {/* ================================================================ */}
-      {/* PRACTICE MODE VIEW (100% PLAY MONEY — ZERO REAL WALLET CLUTTER!) */}
+      {/* PRACTICE MODE VIEW (REAL LIVE PRICES, REAL DESK STATS, ZERO RISK) */}
       {/* ================================================================ */}
       {mode === "PAPER" && (
         <>
+          {/* Real-Math Paper Desk Account Summary */}
+          <div className="w-full bg-white rounded-[24px] sticker p-4 flex flex-col gap-2.5">
+            <div className="flex items-center justify-between">
+              <div className="font-display font-bold text-[17px]">📊 Real-Time Paper Desk</div>
+              <span className="text-[10.5px] font-black px-2 py-0.5 rounded-full bg-aqua border border-ink">
+                LIVE EXCHANGE PX
+              </span>
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <div className="bg-ground rounded-2xl p-2.5 border-2 border-ink/15">
+                <div className="text-[10px] font-extrabold text-muted">Live Equity</div>
+                <div className="font-display font-bold text-lg">${paperLiveEquity.toFixed(2)}</div>
+                <div className={`text-[10.5px] font-extrabold ${paperOpenUpnl >= 0 ? "text-long-ink" : "text-short-ink"}`}>
+                  Open uPnL {fmtPnl(paperOpenUpnl)}
+                </div>
+              </div>
+              <div className="bg-ground rounded-2xl p-2.5 border-2 border-ink/15">
+                <div className="text-[10px] font-extrabold text-muted">Free / Used Margin</div>
+                <div className="font-display font-bold text-lg">${paperFreeMargin.toFixed(2)}</div>
+                <div className="text-[10.5px] font-bold text-muted">
+                  Used ${paperMarginUsed.toFixed(2)} ({openPaperSnaps.length} open)
+                </div>
+              </div>
+            </div>
+            <div className="grid grid-cols-3 gap-2 text-center">
+              <div className="bg-long-tint/50 rounded-xl py-1.5 px-2 border border-ink/15">
+                <div className="text-[10px] font-extrabold text-muted">Win Rate</div>
+                <div className="font-display font-bold text-sm">{winRatePct}%</div>
+              </div>
+              <div className="bg-ice/60 rounded-xl py-1.5 px-2 border border-ink/15">
+                <div className="text-[10px] font-extrabold text-muted">Profit Factor</div>
+                <div className="font-display font-bold text-sm">{profitFactor}</div>
+              </div>
+              <div className="bg-lilac/60 rounded-xl py-1.5 px-2 border border-ink/15">
+                <div className="text-[10px] font-extrabold text-muted">Avg R</div>
+                <div className="font-display font-bold text-sm">{Number(avgR) >= 0 ? `+${avgR}R` : `${avgR}R`}</div>
+              </div>
+            </div>
+          </div>
+
           <div className="w-full bg-white rounded-[24px] sticker px-4 py-4">
             <div className="flex justify-between items-center mb-2">
               <div className="font-display font-bold text-[17px]">🎮 Practice 3-Win Challenge</div>

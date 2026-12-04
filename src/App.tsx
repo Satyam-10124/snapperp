@@ -112,11 +112,39 @@ export function App() {
   const [selectedReceiptId, setSelectedReceiptId] = useState<string | null>(null);
   const [sharedSnap, setSharedSnap] = useState<DbSnapRecord | null>(null);
 
-  // Market wall feed (5-Pillar Quant v5.0)
-  const [markets, setMarkets] = useState<MarketWallSnapshot[]>([]);
-  const [macro, setMacro] = useState<MacroRegimeSnapshot | undefined>(undefined);
-  const [mids, setMids] = useState<Record<string, number>>({});
-  const [loadingWalls, setLoadingWalls] = useState<boolean>(true);
+  // Market wall feed (5-Pillar Quant v5.1 · Instant Warm Cache Paint <50ms!)
+  const [markets, setMarkets] = useState<MarketWallSnapshot[]>(() => {
+    try {
+      const raw = localStorage.getItem("snapperp_walls_cache_v5");
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed?.markets)) return parsed.markets;
+      }
+    } catch {
+      // ignore
+    }
+    return [];
+  });
+  const [macro, setMacro] = useState<MacroRegimeSnapshot | undefined>(() => {
+    try {
+      const raw = localStorage.getItem("snapperp_walls_cache_v5");
+      if (raw) return JSON.parse(raw)?.macro;
+    } catch {
+      // ignore
+    }
+    return undefined;
+  });
+  const [mids, setMids] = useState<Record<string, number>>(() => {
+    try {
+      const raw = localStorage.getItem("snapperp_walls_cache_v5");
+      if (raw) return JSON.parse(raw)?.mids || {};
+    } catch {
+      // ignore
+    }
+    return {};
+  });
+  const [loadingWalls, setLoadingWalls] = useState<boolean>(markets.length === 0);
+  const [showMobileChart, setShowMobileChart] = useState<boolean>(true);
 
   // SQLite DB-backed User Profile & Snaps
   const [dbUser, setDbUser] = useState<DbUserProfile | null>(null);
@@ -377,26 +405,13 @@ export function App() {
     return map;
   }, [markets]);
 
-  // Live 3-DEX wall scanner + auto-TP/SL/BE+ tick for PAPER snaps
-  const refreshWalls = useCallback(async () => {
-    try {
-      const snap = await fetchLiveWallSnapshots();
-      setMarkets(snap.markets);
-      if (snap.macro) setMacro(snap.macro);
-      setMids(snap.mids);
-      marketsRef.current = snap.markets;
-      midsRef.current = snap.mids;
-
-      if (snap.markets.length > 0) {
-        setSelectedSymbol((cur) =>
-          snap.markets.some((m) => m.symbol === cur) ? cur : snap.markets[0].symbol
-        );
-      }
-
+  // Real-time PAPER auto-ratchet / TP / SL check (called on every 2-second live price tick!)
+  const tickPaperAgainstMids = useCallback(
+    (latestMids: Record<string, number>) => {
       for (const pos of openSnapsRef.current) {
         if (pos.mode !== "PAPER" || pos.status !== "OPEN") continue;
         if (autoClosingIdsRef.current.has(pos.id)) continue;
-        const px = snap.mids[pos.symbol];
+        const px = latestMids[pos.symbol];
         if (!px) continue;
         const isLong = pos.side === "LONG";
 
@@ -440,29 +455,60 @@ export function App() {
             .finally(() => autoClosingIdsRef.current.delete(pos.id));
         }
       }
+    },
+    [applySession, refreshGlobalTables, sfxOn]
+  );
+
+  // Live 5-Pillar scanner (SWR <5ms server cache + localStorage warm cache!)
+  const refreshWalls = useCallback(async () => {
+    try {
+      const snap = await fetchLiveWallSnapshots();
+      setMarkets(snap.markets);
+      if (snap.macro) setMacro(snap.macro);
+      setMids((prev) => ({ ...prev, ...snap.mids }));
+      marketsRef.current = snap.markets;
+      midsRef.current = { ...midsRef.current, ...snap.mids };
+
+      try {
+        localStorage.setItem(
+          "snapperp_walls_cache_v5",
+          JSON.stringify({ markets: snap.markets, macro: snap.macro, mids: snap.mids })
+        );
+      } catch {
+        // ignore quota
+      }
+
+      if (snap.markets.length > 0) {
+        setSelectedSymbol((cur) =>
+          snap.markets.some((m) => m.symbol === cur) ? cur : snap.markets[0].symbol
+        );
+      }
+
+      tickPaperAgainstMids(midsRef.current);
     } catch {
       // keep previous snapshot
     } finally {
       setLoadingWalls(false);
     }
-  }, [applySession, refreshGlobalTables, sfxOn]);
+  }, [tickPaperAgainstMids]);
 
   useEffect(() => {
     refreshWalls();
-    const id = window.setInterval(refreshWalls, 6000);
+    const id = window.setInterval(refreshWalls, 8000);
     return () => window.clearInterval(id);
   }, [refreshWalls]);
 
-  // Fast 2-second real-time Hyperliquid price feed
+  // Fast 2-second real-time price feed across ALL 18 assets (Crypto + XAU + NVDA/TSLA!)
   useEffect(() => {
     const id = window.setInterval(async () => {
       const fast = await fetchFastHlMids();
       if (!fast) return;
       midsRef.current = { ...midsRef.current, ...fast };
       setMids((prev) => ({ ...prev, ...fast }));
+      tickPaperAgainstMids(midsRef.current);
     }, 2000);
     return () => window.clearInterval(id);
-  }, []);
+  }, [tickPaperAgainstMids]);
 
   useEffect(() => {
     const id = window.setInterval(() => refreshGlobalTables(mode), 20_000);
@@ -553,10 +599,19 @@ export function App() {
     setBusyAction("onetap");
     try {
       const needsBuilder = !hlAccount?.builderApproved;
-      await enableOneTapTrading(walletClient, walletAddress, needsBuilder);
+      const res = await enableOneTapTrading(
+        walletSession?.provider ?? null,
+        walletClient,
+        walletAddress,
+        needsBuilder
+      );
       playSfx("win", sfxOn);
       confetti({ particleCount: 65, spread: 70, origin: { y: 0.7 }, colors: CONFETTI_COLORS });
-      toast.success("Hyperliquid 1-Tap armed & saved!");
+      toast.success(
+        res.builderApproved
+          ? "Hyperliquid 1-Tap armed & saved across reloads!"
+          : "1-Tap Agent armed! Ready for zero-popup scalps."
+      );
       await refreshAccountAndChains(walletAddress);
     } catch (e: unknown) {
       toast.error((e as Error)?.message || "1-Tap approval cancelled");
@@ -572,7 +627,7 @@ export function App() {
     }
     setBusyAction("spot2perp");
     try {
-      await transferSpotToPerp(walletClient, amountUsd);
+      await transferSpotToPerp(walletSession?.provider ?? null, walletClient, amountUsd);
       playSfx("win", sfxOn);
       toast.success(`Moved $${amountUsd.toFixed(2)} USDC from Spot → Perps!`);
       await refreshAccountAndChains(walletAddress);
@@ -591,7 +646,7 @@ export function App() {
     setBusyAction("ref");
     try {
       const code = localStorage.getItem("snapperp_ref_by") || DEFAULT_REFERRAL_CODE;
-      await bindSnapPerpReferrer(walletClient, code);
+      await bindSnapPerpReferrer(walletSession?.provider ?? null, walletClient, code);
       playSfx("pop", sfxOn);
       toast.success(`Referral ${code} bound! 4% Hyperliquid fee discount active.`);
     } catch (e: unknown) {
@@ -661,7 +716,7 @@ export function App() {
     }
     setBusyAction("withdraw");
     try {
-      await withdrawUsdcFromHyperliquid(walletClient, walletAddress, amountUsd);
+      await withdrawUsdcFromHyperliquid(walletSession?.provider ?? null, walletClient, walletAddress, amountUsd);
       playSfx("pop", sfxOn);
       toast.success(`Withdrawal of $${amountUsd.toFixed(2)} USDC requested to Arbitrum!`);
       setTimeout(() => refreshAccountAndChains(walletAddress), 3500);
@@ -1035,29 +1090,35 @@ export function App() {
         />
       )}
 
-      {/* UNMISTAKABLE TOP MODE ISOLATION RIBBON */}
+      {/* UNMISTAKABLE TOP MODE ISOLATION RIBBON (1-line crisp on phones & desktop!) */}
       <div
-        className={`w-full border-b-[2.5px] border-ink px-3 py-1.5 text-[11.5px] font-black flex items-center justify-center gap-3 ${
+        className={`w-full border-b-[2.5px] border-ink px-3 py-1.5 text-[11px] sm:text-[11.5px] font-black flex items-center justify-between sm:justify-center gap-2 ${
           isLiveMode ? "bg-ink text-white" : "bg-lemon text-ink"
         }`}
       >
-        <span className="inline-flex items-center gap-1.5">
+        <span className="inline-flex items-center gap-1.5 truncate">
           {isLiveMode ? (
             <>
-              <span className="w-2 h-2 rounded-full bg-long animate-pulse inline-block" />
-              REAL MONEY DESK · Equity ${totalRealEquityUsd.toFixed(2)} (0% Fee Lighter + HL)
+              <span className="w-2 h-2 rounded-full bg-long animate-pulse shrink-0" />
+              <span className="truncate">
+                REAL DESK · ${totalRealEquityUsd.toFixed(2)}
+                <span className="hidden sm:inline"> (0% Fee Lighter + HL)</span>
+              </span>
             </>
           ) : (
-            <>🎮 PRACTICE ARENA · ${(dbUser?.paperCash ?? 1000).toFixed(2)} PLAY MONEY · ZERO RISK</>
+            <span className="truncate">
+              🎮 PRACTICE · ${(dbUser?.paperCash ?? 1000).toFixed(0)} PLAY
+              <span className="hidden sm:inline"> MONEY · ZERO RISK</span>
+            </span>
           )}
         </span>
         <button
           onClick={() => setMode(isLiveMode ? "PAPER" : "LIVE")}
-          className={`px-2.5 py-0.5 rounded-full border-2 border-ink text-[10.5px] font-black press ${
+          className={`shrink-0 px-2.5 py-0.5 rounded-full border-2 border-ink text-[10.5px] font-black press ${
             isLiveMode ? "bg-lemon text-ink" : "bg-ink text-long"
           }`}
         >
-          {isLiveMode ? "Switch to Practice" : "Switch to Real USDC →"}
+          {isLiveMode ? "Practice" : "Real USDC →"}
         </button>
       </div>
 
@@ -1170,6 +1231,36 @@ export function App() {
             {(tab === "cards" || tab === "tables") && (
               <>
                 <div className={tab === "tables" ? "hidden lg:block" : "block"}>
+                  {/* ALWAYS-VISIBLE MOBILE TRADINGVIEW CHART right above the Swipe Card (zero drag conflict!) */}
+                  {activeMarket && activeChartPlan && (
+                    <div className="lg:hidden px-4 sm:px-5 pt-1.5">
+                      <div className="flex items-center justify-between mb-1">
+                        <span className="text-[11px] font-black text-muted">
+                          📈 Live TradingView · {activeMarket.symbol}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setShowMobileChart((v) => !v)}
+                          className="text-[10.5px] font-black underline text-ink"
+                        >
+                          {showMobileChart ? "Collapse chart" : "Show chart"}
+                        </button>
+                      </div>
+                      {showMobileChart && (
+                        <CandleChart
+                          symbol={activeMarket.symbol}
+                          pxDecimals={activeMarket.pxDecimals}
+                          livePx={activeMarket.livePx}
+                          entryPx={activeChartPlan.entryPx}
+                          slPx={activeChartPlan.slPx}
+                          tpPx={activeChartPlan.tpPx}
+                          side={activeMarket.side}
+                          compact
+                        />
+                      )}
+                    </div>
+                  )}
+
                   <SwipeCardDeck
                     markets={markets}
                     selectedSymbol={selectedSymbol}
@@ -1262,6 +1353,8 @@ export function App() {
                 mode={mode}
                 setMode={setMode}
                 user={dbUser}
+                openPaperSnaps={paperOpens}
+                mids={mids}
                 closedSnaps={closedSnaps}
                 walletAddress={walletAddress}
                 walletName={walletSession?.walletName ?? null}
@@ -1359,11 +1452,20 @@ export function App() {
           open={connectModalOpen}
           onClose={() => setConnectModalOpen(false)}
           discoveredWallets={discoveredWallets}
-          privyAvailable={HAS_PRIVY && Boolean(privyControls?.ready)}
+          privyAvailable={HAS_PRIVY}
+          privyReady={Boolean(privyControls?.ready)}
           busy={busyAction === "connect"}
           onPrivyLogin={() => {
+            if (!privyControls?.ready) {
+              toast("Privy is initializing… try again in a second or use WalletConnect!");
+              return;
+            }
             setConnectModalOpen(false);
-            privyControls?.login();
+            try {
+              privyControls.login();
+            } catch (e: unknown) {
+              toast.error((e as Error)?.message || "Privy login failed — verify snapperp.tech is whitelisted in Privy Dashboard.");
+            }
           }}
           onSelectInjected={handleSelectInjected}
           onSelectWalletConnect={handleSelectWalletConnect}
