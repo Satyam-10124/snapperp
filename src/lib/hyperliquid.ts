@@ -1,9 +1,11 @@
 import { ExchangeClient, HttpTransport, InfoClient } from "@nktkas/hyperliquid";
 import { createWalletClient, custom, type Address, type WalletClient } from "viem";
+import { generatePrivateKey, privateKeyToAccount, type PrivateKeyAccount } from "viem/accounts";
 import { arbitrum } from "viem/chains";
 import { formatHlPrice, type ComputedScalpPlan } from "./wall-scanner";
 
 const ZERO_ADDR = "0x0000000000000000000000000000000000000000";
+const SESSION_AGENT_STORAGE = "snapperp_hl_session_agent_v1";
 
 export const BUILDER_ADDRESS = (
   (import.meta.env.VITE_BUILDER_ADDRESS as string | undefined) || ZERO_ADDR
@@ -33,6 +35,7 @@ export interface LiveHlAccountState {
   totalUpnl: number;
   builderApproved: boolean;
   approvedFeeRate: number;
+  oneTapEnabled: boolean;
   positions: LiveHlPosition[];
   openOrdersCount: number;
 }
@@ -50,14 +53,43 @@ declare global {
 const transport = new HttpTransport();
 export const hlInfo = new InfoClient({ transport });
 
+function getStoredSessionAgent(masterAddr: Address): PrivateKeyAccount | null {
+  try {
+    const raw = sessionStorage.getItem(`${SESSION_AGENT_STORAGE}_${masterAddr.toLowerCase()}`);
+    if (raw && /^0x[a-fA-F0-9]{64}$/.test(raw)) {
+      return privateKeyToAccount(raw as `0x${string}`);
+    }
+  } catch {
+    // ignore
+  }
+  return null;
+}
+
+function saveSessionAgent(masterAddr: Address, pk: `0x${string}`): PrivateKeyAccount {
+  sessionStorage.setItem(`${SESSION_AGENT_STORAGE}_${masterAddr.toLowerCase()}`, pk);
+  return privateKeyToAccount(pk);
+}
+
+export function clearSessionAgent(masterAddr: Address): void {
+  try {
+    sessionStorage.removeItem(`${SESSION_AGENT_STORAGE}_${masterAddr.toLowerCase()}`);
+  } catch {
+    // ignore
+  }
+}
+
+function getTradingSigner(masterAddr: Address, walletClient: WalletClient): any {
+  // Prefer browser-local approved 1-Tap session agent so scalps execute with ZERO MetaMask popups!
+  const sessionAcc = getStoredSessionAgent(masterAddr);
+  return sessionAcc || walletClient;
+}
+
 export async function connectEvmWallet(): Promise<{ address: Address; walletClient: WalletClient }> {
   if (!window.ethereum) {
-    throw new Error("No EVM wallet detected. Install MetaMask, Rabby, or Phantom to trade live USDC on Hyperliquid.");
+    throw new Error("No EVM wallet detected. Install MetaMask, Rabby, or Phantom to trade real USDC.");
   }
   const accounts = (await window.ethereum.request({ method: "eth_requestAccounts" })) as string[];
-  if (!accounts?.length) {
-    throw new Error("Wallet connection rejected.");
-  }
+  if (!accounts?.length) throw new Error("Wallet connection rejected.");
   const address = accounts[0] as Address;
   const walletClient = createWalletClient({
     account: address,
@@ -113,14 +145,46 @@ export async function fetchRealHlAccount(
     totalUpnl: Number(totalUpnl.toFixed(2)),
     builderApproved: BUILDER_ADDRESS === ZERO_ADDR || approvedFeeRate >= BUILDER_FEE_BPS * 10,
     approvedFeeRate,
+    oneTapEnabled: Boolean(getStoredSessionAgent(address)),
     positions,
     openOrdersCount: (openOrders || []).length,
   };
 }
 
+/**
+ * Enables true 1-Tap Zero-Popup Scalping on Hyperliquid L1:
+ * 1) Generates an ephemeral session key strictly inside the user's own browser sessionStorage
+ * 2) Approves that agent key on-chain (trading ONLY — cannot withdraw funds!)
+ * 3) Approves SnapPerp's 3 bps Builder Code if not yet approved
+ */
+export async function enableOneTapTrading(
+  walletClient: WalletClient,
+  masterAddr: Address,
+  needsBuilderApproval: boolean
+): Promise<Address> {
+  const masterExch = new ExchangeClient({ transport, wallet: walletClient as any });
+  const pk = generatePrivateKey();
+  const agentAcc = privateKeyToAccount(pk);
+
+  await masterExch.approveAgent({
+    agentAddress: agentAcc.address,
+    agentName: "SnapPerp1Tap",
+  });
+  saveSessionAgent(masterAddr, pk);
+
+  if (needsBuilderApproval && BUILDER_ADDRESS !== ZERO_ADDR) {
+    const pctRate = `${(BUILDER_FEE_BPS / 100).toFixed(2)}%`;
+    await masterExch.approveBuilderFee({
+      maxFeeRate: pctRate,
+      builder: BUILDER_ADDRESS,
+    });
+  }
+  return agentAcc.address;
+}
+
 export async function approveSnapPerpBuilder(walletClient: WalletClient): Promise<void> {
   if (BUILDER_ADDRESS === ZERO_ADDR) {
-    throw new Error("Configure VITE_BUILDER_ADDRESS in .env to enable on-chain Hyperliquid Builder Fee collection.");
+    throw new Error("Configure VITE_BUILDER_ADDRESS in .env to collect Builder Fees.");
   }
   const exch = new ExchangeClient({ transport, wallet: walletClient as any });
   const pctRate = `${(BUILDER_FEE_BPS / 100).toFixed(2)}%`;
@@ -135,23 +199,39 @@ export async function bindSnapPerpReferrer(walletClient: WalletClient, code = DE
   await exch.setReferrer({ code: code.trim().toUpperCase() });
 }
 
+/**
+ * Direct non-custodial Hyperliquid L1 withdrawal back to the user's own Arbitrum wallet.
+ */
+export async function withdrawUsdcFromHyperliquid(
+  walletClient: WalletClient,
+  destination: Address,
+  amountUsd: number
+): Promise<void> {
+  if (amountUsd < 2) throw new Error("Minimum Hyperliquid withdrawal is $2 USDC.");
+  const exch = new ExchangeClient({ transport, wallet: walletClient as any });
+  await exch.withdraw3({
+    destination,
+    amount: amountUsd.toFixed(2),
+  });
+}
+
 export async function executeRealHlScalp(
   walletClient: WalletClient,
+  masterAddr: Address,
   plan: ComputedScalpPlan,
   attachBuilderFee: boolean
 ): Promise<string> {
-  const exch = new ExchangeClient({ transport, wallet: walletClient as any });
+  const signer = getTradingSigner(masterAddr, walletClient);
+  const exch = new ExchangeClient({ transport, wallet: signer });
   const isLong = plan.market.side === "LONG";
   const pxDec = plan.market.pxDecimals;
 
-  // 1. Set safe cross leverage
   await exch.updateLeverage({
     asset: plan.market.hlAssetIndex,
     isCross: true,
     leverage: plan.leverage,
   });
 
-  // 2. Atomic Bracket Entry (IOC market entry + native exchange SL & TP OCO)
   const entryLimitPx = formatHlPrice(isLong ? plan.entryPx * 1.006 : plan.entryPx * 0.994, pxDec);
   const slTrigPx = formatHlPrice(plan.slPx, pxDec);
   const slLimitPx = formatHlPrice(isLong ? plan.slPx * 0.992 : plan.slPx * 1.008, pxDec);
@@ -200,10 +280,12 @@ export async function executeRealHlScalp(
 
 export async function closeRealHlPosition(
   walletClient: WalletClient,
+  masterAddr: Address,
   pos: LiveHlPosition,
   pxDecimals: number
 ): Promise<void> {
-  const exch = new ExchangeClient({ transport, wallet: walletClient as any });
+  const signer = getTradingSigner(masterAddr, walletClient);
+  const exch = new ExchangeClient({ transport, wallet: signer });
   const isLong = pos.side === "LONG";
   const closePx = formatHlPrice(isLong ? pos.markPx * 0.992 : pos.markPx * 1.008, pxDecimals);
   await exch.order({
@@ -227,7 +309,8 @@ export async function ratchetRealStopToBreakeven(
   pos: LiveHlPosition,
   pxDecimals: number
 ): Promise<void> {
-  const exch = new ExchangeClient({ transport, wallet: walletClient as any });
+  const signer = getTradingSigner(address, walletClient);
+  const exch = new ExchangeClient({ transport, wallet: signer });
   const isLong = pos.side === "LONG";
   const open = await hlInfo.frontendOpenOrders({ user: address });
   const oldSls = (open || []).filter(

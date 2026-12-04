@@ -2,13 +2,21 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { Address, WalletClient } from "viem";
 import GlassyDashboard from "@/components/ui/glassy-dashboard";
 import {
+  depositUsdcToHyperliquid,
+  depositUsdcToLighterViaRelay,
+  fetchUserChainBalances,
+  type UserChainBalances,
+} from "@/lib/funds";
+import {
   approveSnapPerpBuilder,
   bindSnapPerpReferrer,
   closeRealHlPosition,
   connectEvmWallet,
+  enableOneTapTrading,
   executeRealHlScalp,
   fetchRealHlAccount,
   ratchetRealStopToBreakeven,
+  withdrawUsdcFromHyperliquid,
   type LiveHlAccountState,
   type LiveHlPosition,
 } from "@/lib/hyperliquid";
@@ -54,6 +62,7 @@ export default function App() {
   const [walletAddress, setWalletAddress] = useState<Address | null>(null);
   const walletClientRef = useRef<WalletClient | null>(null);
   const [hlAccount, setHlAccount] = useState<LiveHlAccountState | null>(null);
+  const [chainBalances, setChainBalances] = useState<UserChainBalances | null>(null);
   const [walletBusy, setWalletBusy] = useState(false);
   const [latestReceipt, setLatestReceipt] = useState<ClosedScalpRecord | null>(null);
   const [banner, setBanner] = useState<{ tone: "teal" | "coral"; text: string } | null>(null);
@@ -62,7 +71,7 @@ export default function App() {
   const assetIndexMapRef = useRef<Record<string, number>>({});
   const pxDecMapRef = useRef<Record<string, number>>({});
 
-  const refreshMarketWalls = useCallback(async () => {
+  const refreshAll = useCallback(async () => {
     setRefreshing(true);
     try {
       const snap = await fetchLiveWallSnapshots();
@@ -79,13 +88,12 @@ export default function App() {
       assetIndexMapRef.current = idxMap;
       pxDecMapRef.current = decMap;
 
-      // Auto-tick paper positions for SL, TP & Auto-BE+ Ratchet
       setPaper((prev) => {
         const { next, autoClosed } = tickPaperPositions(prev, snap.mids);
         if (autoClosed.length) {
           const last = autoClosed[autoClosed.length - 1];
           setLatestReceipt(last);
-          if (last.pnlUsd < 0) setRiskUsd(1); // Anti-Tilt Shield!
+          if (last.pnlUsd < 0) setRiskUsd(1);
           setBanner({
             tone: last.pnlUsd >= 0 ? "teal" : "coral",
             text: `Auto-${last.reason.replace("_", " ")} on ${last.symbol}: ${last.pnlUsd >= 0 ? "+" : ""}$${last.pnlUsd.toFixed(2)} (${last.rMultiple}R)`,
@@ -95,8 +103,12 @@ export default function App() {
       });
 
       if (walletAddress) {
-        const acct = await fetchRealHlAccount(walletAddress, snap.mids, idxMap).catch(() => null);
+        const [acct, bals] = await Promise.all([
+          fetchRealHlAccount(walletAddress, snap.mids, idxMap).catch(() => null),
+          fetchUserChainBalances(walletAddress).catch(() => null),
+        ]);
         if (acct) setHlAccount(acct);
+        if (bals) setChainBalances(bals);
       }
     } finally {
       setRefreshing(false);
@@ -104,10 +116,10 @@ export default function App() {
   }, [walletAddress]);
 
   useEffect(() => {
-    refreshMarketWalls();
-    const timer = setInterval(refreshMarketWalls, 6_000);
+    refreshAll();
+    const timer = setInterval(refreshAll, 6_000);
     return () => clearInterval(timer);
-  }, [refreshMarketWalls]);
+  }, [refreshAll]);
 
   const handleConnectWallet = async () => {
     setWalletBusy(true);
@@ -115,12 +127,16 @@ export default function App() {
       const { address, walletClient } = await connectEvmWallet();
       walletClientRef.current = walletClient;
       setWalletAddress(address);
-      const acct = await fetchRealHlAccount(address, mids, assetIndexMapRef.current);
+      const [acct, bals] = await Promise.all([
+        fetchRealHlAccount(address, mids, assetIndexMapRef.current),
+        fetchUserChainBalances(address),
+      ]);
       setHlAccount(acct);
+      setChainBalances(bals);
       setMode("LIVE");
       setBanner({
         tone: "teal",
-        text: `Connected ${address.slice(0, 6)}...${address.slice(-4)} · Hyperliquid Equity: $${acct.accountValue.toFixed(2)}`,
+        text: `Connected ${address.slice(0, 6)}...${address.slice(-4)} · HL: $${acct.accountValue.toFixed(2)} · Lighter L2: $${bals.lighterCollateral.toFixed(2)}`,
       });
     } catch (e: any) {
       setBanner({ tone: "coral", text: e?.message || "Wallet connection failed." });
@@ -129,35 +145,98 @@ export default function App() {
     }
   };
 
-  const handleApproveBuilder = async () => {
+  const handleEnableOneTap = async () => {
     if (!walletClientRef.current || !walletAddress) {
-      setBanner({ tone: "coral", text: "Connect your wallet first to approve the Hyperliquid Builder Code." });
+      setBanner({ tone: "coral", text: "Connect your wallet first." });
       return;
     }
+    setWalletBusy(true);
+    try {
+      await enableOneTapTrading(walletClientRef.current, walletAddress, !hlAccount?.builderApproved);
+      const acct = await fetchRealHlAccount(walletAddress, mids, assetIndexMapRef.current);
+      setHlAccount(acct);
+      setBanner({
+        tone: "teal",
+        text: "1-Tap Zero-Popup Trading + 3 bps Builder Code active! Every card now executes in <300ms.",
+      });
+    } catch (e: any) {
+      setBanner({ tone: "coral", text: e?.message || "1-Tap setup cancelled." });
+    } finally {
+      setWalletBusy(false);
+    }
+  };
+
+  const handleApproveBuilder = async () => {
+    if (!walletClientRef.current || !walletAddress) return;
     setWalletBusy(true);
     try {
       await approveSnapPerpBuilder(walletClientRef.current);
       const acct = await fetchRealHlAccount(walletAddress, mids, assetIndexMapRef.current);
       setHlAccount(acct);
-      setBanner({ tone: "teal", text: "Hyperliquid Builder Code approved on-chain! All live scalps now support 1-tap routing." });
+      setBanner({ tone: "teal", text: "Hyperliquid 3 bps Builder Code approved on-chain!" });
     } catch (e: any) {
-      setBanner({ tone: "coral", text: e?.message || "Builder approval rejected." });
+      setBanner({ tone: "coral", text: e?.message || "Builder approval failed." });
     } finally {
       setWalletBusy(false);
     }
   };
 
   const handleBindReferrer = async (code: string) => {
-    if (!walletClientRef.current) {
-      setBanner({ tone: "coral", text: "Connect your wallet first to bind a Hyperliquid referral code." });
-      return;
-    }
+    if (!walletClientRef.current) return;
     setWalletBusy(true);
     try {
       await bindSnapPerpReferrer(walletClientRef.current, code);
-      setBanner({ tone: "teal", text: `Hyperliquid referral code "${code.toUpperCase()}" bound on-chain!` });
+      setBanner({ tone: "teal", text: `Referral code "${code.toUpperCase()}" bound on-chain!` });
     } catch (e: any) {
-      setBanner({ tone: "coral", text: e?.message || "Referral binding failed (accounts with existing referrer cannot rebind)." });
+      setBanner({ tone: "coral", text: e?.message || "Referral bind failed." });
+    } finally {
+      setWalletBusy(false);
+    }
+  };
+
+  const handleDepositHl = async (amountUsd: number) => {
+    if (!walletClientRef.current || !walletAddress) return;
+    setWalletBusy(true);
+    try {
+      const tx = await depositUsdcToHyperliquid(walletClientRef.current, walletAddress, amountUsd);
+      setBanner({
+        tone: "teal",
+        text: `Deposited $${amountUsd} Arbitrum USDC → Hyperliquid Bridge2! Credits in <60s (TX ${tx.slice(0, 10)}...)`,
+      });
+      refreshAll();
+    } catch (e: any) {
+      setBanner({ tone: "coral", text: e?.message || "Deposit cancelled." });
+    } finally {
+      setWalletBusy(false);
+    }
+  };
+
+  const handleWithdrawHl = async (amountUsd: number) => {
+    if (!walletClientRef.current || !walletAddress) return;
+    setWalletBusy(true);
+    try {
+      await withdrawUsdcFromHyperliquid(walletClientRef.current, walletAddress, amountUsd);
+      setBanner({ tone: "teal", text: `Withdrawal of $${amountUsd} USDC submitted to your Arbitrum wallet!` });
+      refreshAll();
+    } catch (e: any) {
+      setBanner({ tone: "coral", text: e?.message || "Withdrawal failed." });
+    } finally {
+      setWalletBusy(false);
+    }
+  };
+
+  const handleDepositLighter = async (chain: "base" | "arbitrum", amountUsd: number) => {
+    if (!walletAddress) return;
+    setWalletBusy(true);
+    try {
+      const { txHash, feeUsd } = await depositUsdcToLighterViaRelay(walletAddress, chain, amountUsd);
+      setBanner({
+        tone: "teal",
+        text: `Bridged $${amountUsd} USDC (${chain}) → your Lighter L2 ($0 protocol fee, ~$${feeUsd} gas · TX ${txHash.slice(0, 10)}...)`,
+      });
+      refreshAll();
+    } catch (e: any) {
+      setBanner({ tone: "coral", text: e?.message || "Lighter bridge cancelled." });
     } finally {
       setWalletBusy(false);
     }
@@ -168,26 +247,26 @@ export default function App() {
       setPaper((prev) => openPaperScalp(prev, plan));
       setBanner({
         tone: "teal",
-        text: `Paper Snapped ${plan.market.side} ${plan.size} ${plan.market.symbol} @ $${plan.entryPx} (SL $${plan.slPx} / TP $${plan.tpPx} · ${plan.rr}R)`,
+        text: `Demo Snapped ${plan.market.side} ${plan.market.symbol} @ $${plan.entryPx} (Risk -$${plan.riskUsd} → Win +$${plan.rewardUsd})`,
       });
       return;
     }
 
     if (!walletClientRef.current || !walletAddress) {
-      setBanner({ tone: "coral", text: "Connect your EVM wallet first to execute real Hyperliquid scalps." });
+      setBanner({ tone: "coral", text: "Connect your wallet first to snap live USDC scalps." });
       return;
     }
 
     try {
-      await executeRealHlScalp(walletClientRef.current, plan, Boolean(hlAccount?.builderApproved));
+      await executeRealHlScalp(walletClientRef.current, walletAddress, plan, Boolean(hlAccount?.builderApproved));
       const acct = await fetchRealHlAccount(walletAddress, mids, assetIndexMapRef.current);
       setHlAccount(acct);
       setBanner({
         tone: "teal",
-        text: `LIVE L1 Bracket Filled: ${plan.market.side} ${plan.size} ${plan.market.symbol} @ ~$${plan.entryPx} (SL $${plan.slPx} / TP $${plan.tpPx})`,
+        text: `LIVE Filled: ${plan.market.side} ${plan.size} ${plan.market.symbol} @ ~$${plan.entryPx} (Auto SL $${plan.slPx} / TP $${plan.tpPx})`,
       });
     } catch (e: any) {
-      setBanner({ tone: "coral", text: `Hyperliquid L1 Error: ${e?.message || "Order rejected"}` });
+      setBanner({ tone: "coral", text: `Hyperliquid L1: ${e?.message || "Order rejected"}` });
     }
   };
 
@@ -197,10 +276,10 @@ export default function App() {
     setPaper(next);
     if (closed) {
       setLatestReceipt(closed);
-      if (closed.pnlUsd < 0) setRiskUsd(1); // Anti-Tilt Shield auto-scales risk down!
+      if (closed.pnlUsd < 0) setRiskUsd(1);
       setBanner({
         tone: closed.pnlUsd >= 0 ? "teal" : "coral",
-        text: `Closed ${closed.symbol}: ${closed.pnlUsd >= 0 ? "+" : ""}$${closed.pnlUsd.toFixed(2)} (${closed.rMultiple}R) · Streak ${closed.streakAfter}`,
+        text: `Cashed out ${closed.symbol}: ${closed.pnlUsd >= 0 ? "+" : ""}$${closed.pnlUsd.toFixed(2)} (${closed.rMultiple}R) · Streak ${closed.streakAfter}`,
       });
     }
   };
@@ -208,10 +287,10 @@ export default function App() {
   const handleCloseLive = async (pos: LiveHlPosition) => {
     if (!walletClientRef.current || !walletAddress) return;
     try {
-      await closeRealHlPosition(walletClientRef.current, pos, pxDecMapRef.current[pos.coin] ?? 2);
+      await closeRealHlPosition(walletClientRef.current, walletAddress, pos, pxDecMapRef.current[pos.coin] ?? 2);
       const acct = await fetchRealHlAccount(walletAddress, mids, assetIndexMapRef.current);
       setHlAccount(acct);
-      const rec: ClosedScalpRecord = {
+      setLatestReceipt({
         id: `HL-${Date.now().toString(36).toUpperCase()}`,
         symbol: pos.coin,
         side: pos.side,
@@ -225,11 +304,10 @@ export default function App() {
         reason: "MANUAL",
         closedAt: Date.now(),
         streakAfter: pos.uPnL >= 0 ? paper.streak + 1 : 0,
-      };
-      setLatestReceipt(rec);
-      setBanner({ tone: "teal", text: `Closed LIVE ${pos.coin} position on Hyperliquid L1.` });
+      });
+      setBanner({ tone: "teal", text: `Cashed out LIVE ${pos.coin} on Hyperliquid L1!` });
     } catch (e: any) {
-      setBanner({ tone: "coral", text: e?.message || "Failed to close position." });
+      setBanner({ tone: "coral", text: e?.message || "Close failed." });
     }
   };
 
@@ -237,7 +315,7 @@ export default function App() {
     if (!walletClientRef.current || !walletAddress) return;
     try {
       await ratchetRealStopToBreakeven(walletClientRef.current, walletAddress, pos, pxDecMapRef.current[pos.coin] ?? 2);
-      setBanner({ tone: "teal", text: `Ratcheted LIVE ${pos.coin} SL to Breakeven+ on Hyperliquid L1!` });
+      setBanner({ tone: "teal", text: `Locked LIVE ${pos.coin} SL at Breakeven+ on Hyperliquid L1!` });
     } catch (e: any) {
       setBanner({ tone: "coral", text: e?.message || "Failed to update L1 stop." });
     }
@@ -254,24 +332,29 @@ export default function App() {
       mids={mids}
       updatedAt={updatedAt}
       refreshing={refreshing}
-      onRefresh={refreshMarketWalls}
+      onRefresh={refreshAll}
       riskUsd={riskUsd}
       onRiskChange={setRiskUsd}
       paper={paper}
       onResetPaper={() => {
         setPaper(resetPaperPortfolio());
-        setBanner({ tone: "teal", text: "Paper bankroll reset to $1,000.00." });
+        setBanner({ tone: "teal", text: "Demo bankroll reset to $1,000.00." });
       }}
       hlAccount={hlAccount}
+      chainBalances={chainBalances}
       walletBusy={walletBusy}
       onConnectWallet={handleConnectWallet}
+      onEnableOneTap={handleEnableOneTap}
       onApproveBuilder={handleApproveBuilder}
       onBindReferrer={handleBindReferrer}
+      onDepositHl={handleDepositHl}
+      onWithdrawHl={handleWithdrawHl}
+      onDepositLighter={handleDepositLighter}
       onSnapScalp={handleSnapScalp}
       onClosePaper={handleClosePaper}
       onLockPaperBe={(id) => {
         setPaper((prev) => lockPaperBreakeven(prev, id));
-        setBanner({ tone: "teal", text: "Paper stop ratcheted to Breakeven+!" });
+        setBanner({ tone: "teal", text: "Profit locked at Breakeven+!" });
       }}
       onCloseLive={handleCloseLive}
       onLockLiveBe={handleLockLiveBe}
