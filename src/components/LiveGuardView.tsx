@@ -1,7 +1,8 @@
 import { ShieldCheck, Lock } from "lucide-react";
-import type { PaperPosition } from "../lib/paper-engine";
+import type { DbSnapRecord } from "../lib/api";
 import type { LiveHlAccountState, LiveHlPosition } from "../lib/hyperliquid";
 import Teddy from "./Teddy";
+import CandleChart from "./CandleChart";
 import { Stat, fmtPx } from "./Bits";
 
 interface Rung {
@@ -45,6 +46,7 @@ export default function LiveGuardView({
   paperPositions,
   hlAccount,
   mids,
+  pxDecimalsMap,
   busyAction,
   onLockPaperBe,
   onClosePaper,
@@ -54,9 +56,10 @@ export default function LiveGuardView({
   onOpenWins,
 }: {
   mode: "PAPER" | "LIVE";
-  paperPositions: PaperPosition[];
+  paperPositions: DbSnapRecord[];
   hlAccount: LiveHlAccountState | null;
   mids: Record<string, number>;
+  pxDecimalsMap: Record<string, number>;
   busyAction: string | null;
   onLockPaperBe: (id: string) => void;
   onClosePaper: (id: string, exitPx: number) => void;
@@ -71,14 +74,14 @@ export default function LiveGuardView({
 
   if (!hasAny) {
     return (
-      <div className="px-5 pt-14 pb-28 flex flex-col items-center gap-4 text-center">
+      <div className="px-5 pt-14 pb-28 lg:pb-8 flex flex-col items-center gap-4 text-center">
         <div className="w-32 h-32 rounded-full bg-lilac border-[2.5px] border-ink flex items-center justify-center animate-float">
           <Teddy size={102} mood="idle" />
         </div>
         <div className="font-display font-bold text-2xl">Ted is resting</div>
         <p className="text-muted font-bold text-sm m-0 max-w-[280px]">
           {showingPaper
-            ? "No open practice scalp right now. Swipe a wall card to jump in with $1,000 play money!"
+            ? "No open practice scalp right now. Swipe a wall card to jump in with play money!"
             : "No open real Hyperliquid position. Swipe a wall card to snap a 1-tap bracket!"}
         </p>
         <button
@@ -92,7 +95,7 @@ export default function LiveGuardView({
   }
 
   return (
-    <div className="px-4 sm:px-5 flex flex-col gap-3.5 pb-28">
+    <div className="px-4 sm:px-5 lg:px-0 flex flex-col gap-3.5 pb-28 lg:pb-8">
       <div className="flex items-center justify-between pt-1">
         <div className="font-display font-bold text-xl flex items-center gap-1.5">
           <ShieldCheck className="w-5 h-5 text-long-ink" />
@@ -114,10 +117,11 @@ export default function LiveGuardView({
           const rewardUsd = Math.abs(pos.tpPx - pos.entryPx) * pos.size;
           const rungs = buildRungs(pos.entryPx, pos.slPx, pos.tpPx, isLong);
           const reached = (r: Rung) => (isLong ? mid >= r.at : mid <= r.at);
+          const pxDec = pxDecimalsMap[pos.symbol] ?? 2;
 
           return (
             <div key={pos.id} className="flex flex-col gap-3">
-              <div className="bg-white rounded-blob sticker p-[17px] flex flex-col gap-2.5">
+              <div className="bg-white rounded-blob sticker p-4 flex flex-col gap-2.5">
                 <div className="flex justify-between items-center">
                   <div>
                     <div className="text-xs font-extrabold text-muted">
@@ -135,33 +139,39 @@ export default function LiveGuardView({
                 </div>
 
                 <div className="grid grid-cols-3 gap-2">
-                  <Stat label="Filled" value={fmtPx(pos.entryPx)} />
+                  <Stat label="Filled" value={fmtPx(pos.entryPx, pxDec)} />
                   <Stat
                     label={pos.beLocked ? "BE+ Stop 🔒" : `Stop · -$${riskUsd.toFixed(2)}`}
-                    value={fmtPx(pos.slPx)}
+                    value={fmtPx(pos.slPx, pxDec)}
                     tone={pos.beLocked ? "target" : "stop"}
                   />
-                  <Stat label={`Target · +$${rewardUsd.toFixed(2)}`} value={fmtPx(pos.tpPx)} tone="target" />
+                  <Stat label={`Target · +$${rewardUsd.toFixed(2)}`} value={fmtPx(pos.tpPx, pxDec)} tone="target" />
                 </div>
 
-                <div className="flex justify-between items-center text-xs font-extrabold text-muted">
-                  <span>Live mark {fmtPx(mid)}</span>
-                  <span>
-                    ${pos.notionalUsd.toFixed(0)} notional · {(rewardUsd / Math.max(0.25, pos.riskUsd)).toFixed(2)}R
-                  </span>
+                {/* Live candle mini-chart on mobile (desktop already shows full chart on right!) */}
+                <div className="lg:hidden">
+                  <CandleChart
+                    symbol={pos.symbol}
+                    pxDecimals={pxDec}
+                    livePx={mid}
+                    entryPx={pos.entryPx}
+                    slPx={pos.slPx}
+                    tpPx={pos.tpPx}
+                    side={pos.side}
+                    compact
+                  />
                 </div>
               </div>
 
-              {/* Profit Ratchet Ladder */}
-              <div className="bg-white rounded-blob sticker px-[17px] py-4">
-                <div className="flex justify-between items-baseline mb-2.5">
-                  <div className="font-display font-bold text-[17px]">Profit ratchet</div>
+              <div className="bg-white rounded-blob sticker px-4 py-3.5">
+                <div className="flex justify-between items-baseline mb-2">
+                  <div className="font-display font-bold text-[16px]">Profit ratchet</div>
                   <div className="text-[11px] font-extrabold text-muted">
                     {pos.beLocked ? "Breakeven+ locked!" : "auto-locks BE+ at Rung 2"}
                   </div>
                 </div>
 
-                <div className="flex flex-col gap-2">
+                <div className="flex flex-col gap-1.5">
                   {rungs.map((r) => {
                     const on = reached(r) || (r.n === 2 && pos.beLocked);
                     const lockUsd = r.lockR * pos.riskUsd;
@@ -173,17 +183,17 @@ export default function LiveGuardView({
                         }`}
                       >
                         <div
-                          className={`w-8 h-8 rounded-[10px] border-2 border-ink flex items-center justify-center font-display font-bold text-[13px] ${
+                          className={`w-7 h-7 rounded-[10px] border-2 border-ink flex items-center justify-center font-display font-bold text-[12px] ${
                             on ? "bg-long text-ink" : "bg-lilac-deep text-ink"
                           }`}
                         >
                           {on ? "✓" : r.n}
                         </div>
                         <div className="flex-1 min-w-0">
-                          <div className="text-[12.5px] font-extrabold truncate">
-                            At {fmtPx(r.at)} → stop {fmtPx(r.newStop)}
+                          <div className="text-[12px] font-extrabold truncate">
+                            At {fmtPx(r.at, pxDec)} → stop {fmtPx(r.newStop, pxDec)}
                           </div>
-                          <div className="text-[11px] font-bold text-muted">{r.note}</div>
+                          <div className="text-[10.5px] font-bold text-muted">{r.note}</div>
                         </div>
                         <span
                           className={`font-display font-semibold text-sm shrink-0 ${
@@ -202,14 +212,14 @@ export default function LiveGuardView({
                 {!pos.beLocked && (
                   <button
                     onClick={() => onLockPaperBe(pos.id)}
-                    className="flex-1 h-[52px] rounded-[18px] bg-aqua sticker press font-display font-bold text-base inline-flex items-center justify-center gap-1.5"
+                    className="flex-1 h-[50px] rounded-[18px] bg-aqua sticker press font-display font-bold text-base inline-flex items-center justify-center gap-1.5"
                   >
                     <Lock className="w-4 h-4" /> Lock BE+
                   </button>
                 )}
                 <button
                   onClick={() => onClosePaper(pos.id, mid)}
-                  className="flex-1 h-[52px] rounded-[18px] bg-short sticker press font-display font-bold text-base"
+                  className="flex-1 h-[50px] rounded-[18px] bg-short sticker press font-display font-bold text-base"
                 >
                   Close now
                 </button>
@@ -224,16 +234,13 @@ export default function LiveGuardView({
           const mid = mids[pos.coin] || pos.markPx;
           const upnl = pos.uPnL;
           const isLong = pos.side === "LONG";
-          const notional = pos.size * mid;
+          const pxDec = pxDecimalsMap[pos.coin] ?? 2;
           const slApprox = isLong ? pos.entryPx * 0.992 : pos.entryPx * 1.008;
           const tpApprox = isLong ? pos.entryPx * 1.016 : pos.entryPx * 0.984;
-          const rungs = buildRungs(pos.entryPx, slApprox, tpApprox, isLong);
-          const reached = (r: Rung) => (isLong ? mid >= r.at : mid <= r.at);
-          const estRisk = Math.abs(pos.entryPx - slApprox) * pos.size;
 
           return (
             <div key={pos.coin} className="flex flex-col gap-3">
-              <div className="bg-white rounded-blob sticker p-[17px] flex flex-col gap-2.5">
+              <div className="bg-white rounded-blob sticker p-4 flex flex-col gap-2.5">
                 <div className="flex justify-between items-center">
                   <div>
                     <div className="text-xs font-extrabold text-muted">
@@ -251,55 +258,22 @@ export default function LiveGuardView({
                 </div>
 
                 <div className="grid grid-cols-3 gap-2">
-                  <Stat label="Entry" value={fmtPx(pos.entryPx)} />
-                  <Stat label="Mark" value={fmtPx(mid)} tone={upnl >= 0 ? "target" : "stop"} />
-                  <Stat label="Liq" value={pos.liqPx ? fmtPx(pos.liqPx) : "Safe"} tone="stop" />
+                  <Stat label="Entry" value={fmtPx(pos.entryPx, pxDec)} />
+                  <Stat label="Mark" value={fmtPx(mid, pxDec)} tone={upnl >= 0 ? "target" : "stop"} />
+                  <Stat label="Liq" value={pos.liqPx ? fmtPx(pos.liqPx, pxDec) : "Safe"} tone="stop" />
                 </div>
 
-                <div className="text-xs font-extrabold text-muted">
-                  Notional ${notional.toFixed(2)} · {hlAccount?.openOrdersCount || 0} resting L1 trigger orders
-                </div>
-              </div>
-
-              <div className="bg-white rounded-blob sticker px-[17px] py-4">
-                <div className="flex justify-between items-baseline mb-2">
-                  <div className="font-display font-bold text-[17px]">Profit ratchet guide</div>
-                  <div className="text-[11px] font-extrabold text-muted">1-tap L1 stop update</div>
-                </div>
-                <div className="flex flex-col gap-2">
-                  {rungs.map((r) => {
-                    const on = reached(r);
-                    const lockUsd = r.lockR * estRisk;
-                    return (
-                      <div
-                        key={r.n}
-                        className={`flex items-center gap-2.5 rounded-2xl px-3 py-2 border-2 ${
-                          on ? "bg-long-tint border-ink" : "bg-ground border-transparent"
-                        }`}
-                      >
-                        <div
-                          className={`w-8 h-8 rounded-[10px] border-2 border-ink flex items-center justify-center font-display font-bold text-[13px] ${
-                            on ? "bg-long" : "bg-lilac-deep"
-                          }`}
-                        >
-                          {on ? "✓" : r.n}
-                        </div>
-                        <div className="flex-1 min-w-0">
-                          <div className="text-[12.5px] font-extrabold truncate">
-                            At {fmtPx(r.at)} → stop {fmtPx(r.newStop)}
-                          </div>
-                          <div className="text-[11px] font-bold text-muted">{r.note}</div>
-                        </div>
-                        <span
-                          className={`font-display font-semibold text-sm ${
-                            lockUsd < 0 ? "text-short-ink" : "text-long-ink"
-                          }`}
-                        >
-                          {lockUsd < 0 ? "-" : "+"}${Math.abs(lockUsd).toFixed(2)}
-                        </span>
-                      </div>
-                    );
-                  })}
+                <div className="lg:hidden">
+                  <CandleChart
+                    symbol={pos.coin}
+                    pxDecimals={pxDec}
+                    livePx={mid}
+                    entryPx={pos.entryPx}
+                    slPx={slApprox}
+                    tpPx={tpApprox}
+                    side={pos.side}
+                    compact
+                  />
                 </div>
               </div>
 
@@ -307,7 +281,7 @@ export default function LiveGuardView({
                 <button
                   onClick={() => onLockRealBe(pos)}
                   disabled={busyAction === `be-${pos.coin}`}
-                  className="flex-1 h-[52px] rounded-[18px] bg-aqua sticker press font-display font-bold text-base inline-flex items-center justify-center gap-1.5"
+                  className="flex-1 h-[50px] rounded-[18px] bg-aqua sticker press font-display font-bold text-base inline-flex items-center justify-center gap-1.5"
                 >
                   <Lock className="w-4 h-4" />
                   {busyAction === `be-${pos.coin}` ? "Updating…" : "Lock BE+ (L1)"}
@@ -315,7 +289,7 @@ export default function LiveGuardView({
                 <button
                   onClick={() => onCloseReal(pos)}
                   disabled={busyAction === `close-${pos.coin}`}
-                  className="flex-1 h-[52px] rounded-[18px] bg-short sticker press font-display font-bold text-base"
+                  className="flex-1 h-[50px] rounded-[18px] bg-short sticker press font-display font-bold text-base"
                 >
                   {busyAction === `close-${pos.coin}` ? "Closing…" : "Close now"}
                 </button>

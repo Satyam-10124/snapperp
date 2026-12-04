@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import {
   Wallet,
@@ -9,8 +9,12 @@ import {
   RotateCcw,
   RefreshCw,
   CheckCircle2,
+  Pencil,
+  Check,
+  Users,
 } from "lucide-react";
-import { getLevelInfo, type PaperPortfolioState } from "../lib/paper-engine";
+import { getLevelInfo } from "../lib/paper-engine";
+import type { DbSnapRecord, DbUserProfile } from "../lib/api";
 import {
   BUILDER_FEE_BPS,
   DEFAULT_REFERRAL_CODE,
@@ -26,11 +30,13 @@ const UNLOCK_WINS = 3;
 export default function WalletPlayView({
   mode,
   setMode,
-  paper,
+  user,
+  closedSnaps,
   walletAddress,
   hlAccount,
   chainBalances,
   busyAction,
+  onSaveHandle,
   onConnectWallet,
   onEnableOneTap,
   onBindReferral,
@@ -43,11 +49,13 @@ export default function WalletPlayView({
 }: {
   mode: "PAPER" | "LIVE";
   setMode: (m: "PAPER" | "LIVE") => void;
-  paper: PaperPortfolioState;
+  user: DbUserProfile | null;
+  closedSnaps: DbSnapRecord[];
   walletAddress: string | null;
   hlAccount: LiveHlAccountState | null;
   chainBalances: UserChainBalances | null;
   busyAction: string | null;
+  onSaveHandle: (newHandle: string) => Promise<void>;
   onConnectWallet: () => Promise<void>;
   onEnableOneTap: () => Promise<void>;
   onBindReferral: () => Promise<void>;
@@ -62,11 +70,30 @@ export default function WalletPlayView({
   const [destVenue, setDestVenue] = useState<"lighter" | "hyperliquid">("lighter");
   const [sourceChain, setSourceChain] = useState<"base" | "arbitrum">("base");
   const [amountStr, setAmountStr] = useState("4");
+  const [editingHandle, setEditingHandle] = useState(false);
+  const [handleDraft, setHandleDraft] = useState(user?.handle || "");
 
-  const level = getLevelInfo(paper.xp);
-  const wins = paper.closedTrades.filter((t) => t.pnlUsd > 0);
-  const recent3 = paper.closedTrades.slice(0, UNLOCK_WINS);
+  useEffect(() => {
+    if (user?.handle && !editingHandle) setHandleDraft(user.handle);
+  }, [user?.handle, editingHandle]);
+
+  const xp = user?.xp ?? 120;
+  const paperCash = user?.paperCash ?? 1000;
+  const bestStreak = user?.bestStreak ?? 0;
+  const level = getLevelInfo(xp);
+  const wins = closedSnaps.filter((t) => t.pnlUsd > 0);
+  const recent3 = closedSnaps.slice(0, UNLOCK_WINS);
   const parsedAmount = Number(amountStr) || 0;
+
+  async function submitHandle() {
+    if (!handleDraft.trim()) return;
+    try {
+      await onSaveHandle(handleDraft.trim());
+      setEditingHandle(false);
+    } catch {
+      // toast handled by parent
+    }
+  }
 
   async function handleDeposit() {
     if (!walletAddress) {
@@ -85,19 +112,47 @@ export default function WalletPlayView({
   }
 
   return (
-    <div className="px-4 sm:px-5 pb-28 flex flex-col items-center gap-4">
-      {/* Hero Teddy + Mode Switcher */}
-      <div className="w-full bg-white rounded-[28px] sticker p-4 flex flex-col items-center gap-3 mt-1">
+    <div className="px-4 sm:px-5 lg:px-0 pb-28 lg:pb-8 flex flex-col items-center gap-3.5">
+      {/* DB-Synced User Profile + Level + Mode Switcher */}
+      <div className="w-full bg-white rounded-[26px] sticker p-4 flex flex-col items-center gap-3 mt-1">
         <div className="flex items-center gap-3 w-full">
           <div className="w-16 h-16 rounded-full bg-lilac border-2 border-ink flex items-center justify-center shrink-0">
             <Teddy size={54} mood={walletAddress && hlAccount?.oneTapEnabled ? "rich" : "happy"} />
           </div>
           <div className="flex-1 min-w-0">
-            <div className="font-display font-bold text-[20px] leading-tight">
-              Lv.{level.level} {level.tier}
-            </div>
-            <div className="text-xs font-extrabold text-muted">
-              {paper.xp.toLocaleString()} / {level.nextXp.toLocaleString()} XP · Best streak {paper.bestStreak}🔥
+            {editingHandle ? (
+              <div className="flex items-center gap-1.5">
+                <input
+                  value={handleDraft}
+                  onChange={(e) => setHandleDraft(e.target.value)}
+                  maxLength={22}
+                  className="h-8 px-2.5 rounded-xl border-2 border-ink bg-ground font-bold text-sm w-full min-w-0"
+                  placeholder="Trader handle"
+                />
+                <button
+                  onClick={submitHandle}
+                  className="w-8 h-8 rounded-xl bg-long border-2 border-ink flex items-center justify-center shrink-0 press"
+                >
+                  <Check className="w-4 h-4" />
+                </button>
+              </div>
+            ) : (
+              <div className="flex items-center gap-1.5">
+                <span className="font-display font-bold text-[19px] leading-tight truncate">
+                  {user?.handle || "Paper Cub"}
+                </span>
+                <button
+                  onClick={() => setEditingHandle(true)}
+                  title="Edit leaderboard handle"
+                  className="w-6 h-6 rounded-full bg-ground border border-ink/40 flex items-center justify-center hover:bg-lemon shrink-0"
+                >
+                  <Pencil className="w-3 h-3" />
+                </button>
+              </div>
+            )}
+
+            <div className="text-[11.5px] font-extrabold text-muted">
+              Lv.{level.level} {level.tier} · {xp.toLocaleString()} XP · Best {bestStreak}🔥
             </div>
             <div className="h-2.5 mt-1.5 rounded-full bg-ground border border-ink overflow-hidden">
               <div
@@ -105,6 +160,33 @@ export default function WalletPlayView({
                 style={{ width: `${level.progressPct}%` }}
               />
             </div>
+          </div>
+        </div>
+
+        {/* Synced DB Stats Mini Strip */}
+        <div className="w-full grid grid-cols-3 gap-1.5 text-center">
+          <div className="bg-ground rounded-xl py-1.5 px-2 border border-ink/15">
+            <div className="text-[10px] font-extrabold text-muted">Volume</div>
+            <div className="font-display font-bold text-xs">
+              ${Math.round(user?.totalVolumeUsd ?? 0).toLocaleString()}
+            </div>
+          </div>
+          <div className="bg-ground rounded-xl py-1.5 px-2 border border-ink/15">
+            <div className="text-[10px] font-extrabold text-muted">Net PnL</div>
+            <div
+              className={`font-display font-bold text-xs ${
+                (user?.totalPnlUsd ?? 0) >= 0 ? "text-long-ink" : "text-short-ink"
+              }`}
+            >
+              {(user?.totalPnlUsd ?? 0) >= 0 ? "+" : "-"}$
+              {Math.abs(user?.totalPnlUsd ?? 0).toFixed(2)}
+            </div>
+          </div>
+          <div className="bg-ground rounded-xl py-1.5 px-2 border border-ink/15">
+            <div className="text-[10px] font-extrabold text-muted inline-flex items-center gap-0.5">
+              <Users className="w-2.5 h-2.5" /> Invites
+            </div>
+            <div className="font-display font-bold text-xs">{user?.referralCount ?? 0}</div>
           </div>
         </div>
 
@@ -118,7 +200,7 @@ export default function WalletPlayView({
                 : "text-muted"
             }`}
           >
-            🎮 Practice (${paper.cashUsd.toFixed(0)})
+            🎮 Practice (${paperCash.toFixed(0)})
           </button>
           <button
             onClick={() => setMode("LIVE")}
@@ -171,7 +253,7 @@ export default function WalletPlayView({
           })}
         </div>
         <div className="flex items-center justify-between text-xs font-bold text-muted mt-2.5">
-          <span>Play balance ${paper.cashUsd.toFixed(2)}</span>
+          <span>Play balance ${paperCash.toFixed(2)}</span>
           <div className="flex items-center gap-3">
             <button onClick={onResetPaper} className="inline-flex items-center gap-1 underline text-muted">
               <RotateCcw className="w-3 h-3" /> Reset $1k
@@ -216,7 +298,6 @@ export default function WalletPlayView({
           </button>
         ) : (
           <>
-            {/* 4-Venue Live Balance Grid */}
             <div className="grid grid-cols-2 gap-2">
               <div className="bg-ground rounded-2xl p-2.5 border-2 border-ink/15">
                 <div className="text-[10.5px] font-extrabold text-muted">Hyperliquid Perps</div>
@@ -255,12 +336,11 @@ export default function WalletPlayView({
               </div>
             </div>
 
-            {/* 1-Tap Session Agent & Builder Approval */}
             <div className="flex flex-col gap-2">
               {hlAccount?.oneTapEnabled && hlAccount?.builderApproved ? (
                 <div className="bg-long-tint rounded-2xl border-2 border-ink px-3 py-2.5 flex items-center justify-between text-xs font-extrabold text-long-ink">
                   <span className="inline-flex items-center gap-1.5">
-                    <CheckCircle2 className="w-4 h-4" /> 1-Tap Trading Armed (Zero Popups!)
+                    <CheckCircle2 className="w-4 h-4" /> 1-Tap Trading Armed
                   </span>
                   <button
                     onClick={() => {
@@ -323,7 +403,6 @@ export default function WalletPlayView({
 
         {fundTab === "deposit" ? (
           <>
-            {/* Destination Venue Picker */}
             <div className="grid grid-cols-2 gap-2">
               <button
                 onClick={() => setDestVenue("lighter")}
@@ -345,7 +424,6 @@ export default function WalletPlayView({
               </button>
             </div>
 
-            {/* Origin Chain Picker */}
             <div className="flex items-center gap-2 text-xs font-extrabold">
               <span className="text-muted">From:</span>
               {(["base", "arbitrum"] as const).map((c) => (
@@ -361,7 +439,6 @@ export default function WalletPlayView({
               ))}
             </div>
 
-            {/* Amount Input + Quick Chips */}
             <div className="flex gap-2 items-center">
               <div className="relative flex-1">
                 <span className="absolute left-3.5 top-1/2 -translate-y-1/2 font-display font-bold text-muted">
@@ -449,8 +526,8 @@ export default function WalletPlayView({
         )}
 
         <p className="text-[10.5px] font-bold text-muted text-center m-0 leading-snug">
-          100% non-custodial: your browser agent can trade only and can never withdraw. SnapPerp charges a{" "}
-          {(BUILDER_FEE_BPS / 100).toFixed(2)}% builder fee on real trades. Perps are risky; trade responsibly.
+          100% non-custodial: your browser agent can trade only and never withdraw. SnapPerp charges a{" "}
+          {(BUILDER_FEE_BPS / 100).toFixed(2)}% builder fee on real trades.
         </p>
       </div>
     </div>

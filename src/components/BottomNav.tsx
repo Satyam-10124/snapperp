@@ -1,4 +1,4 @@
-export type AppTab = "cards" | "live" | "wins" | "wallet";
+export type AppTab = "cards" | "live" | "tables" | "wins" | "wallet";
 
 const TABS: Array<{ id: AppTab; label: string; icon: JSX.Element }> = [
   {
@@ -15,6 +15,16 @@ const TABS: Array<{ id: AppTab; label: string; icon: JSX.Element }> = [
     id: "live",
     label: "Live",
     icon: <path d="M3 17l5-6 4 4 8-9" />,
+  },
+  {
+    id: "tables",
+    label: "Tables",
+    icon: (
+      <>
+        <rect x="3" y="4" width="18" height="16" rx="2.5" />
+        <path d="M3 10h18M9 10v10" />
+      </>
+    ),
   },
   {
     id: "wins",
@@ -47,7 +57,7 @@ export default function BottomNav({
 }) {
   return (
     <nav
-      className="fixed left-4 right-4 bottom-4 mx-auto max-w-[408px] h-[64px] bg-ink rounded-[22px] flex items-center justify-around z-30 border-2 border-ink"
+      className="fixed left-3 right-3 bottom-3.5 mx-auto max-w-[430px] h-[64px] bg-ink rounded-[22px] flex items-center justify-around z-30 border-2 border-ink lg:hidden"
       style={{ boxShadow: "0 10px 26px rgba(22, 18, 43, 0.34)" }}
       aria-label="Main navigation"
     >
@@ -58,13 +68,13 @@ export default function BottomNav({
             key={t.id}
             onClick={() => setTab(t.id)}
             aria-current={on ? "page" : undefined}
-            className={`relative flex flex-col items-center gap-0.5 text-[11.5px] font-extrabold min-w-14 min-h-11 justify-center bg-transparent border-0 transition-transform active:scale-95 ${
+            className={`relative flex flex-col items-center gap-0.5 text-[11px] font-extrabold min-w-12 min-h-11 justify-center bg-transparent border-0 transition-transform active:scale-95 ${
               on ? "text-lemon" : "text-[#CFC8F0] hover:text-white"
             }`}
           >
             <svg
-              width="20"
-              height="20"
+              width="19"
+              height="19"
               viewBox="0 0 24 24"
               fill="none"
               stroke="currentColor"
@@ -77,12 +87,12 @@ export default function BottomNav({
             </svg>
             {t.label}
             {t.id === "live" && liveCount > 0 && (
-              <span className="absolute top-0.5 right-1.5 min-w-[17px] h-[17px] px-1 rounded-full bg-long text-ink text-[10px] font-black flex items-center justify-center border border-ink">
+              <span className="absolute top-0.5 right-0.5 min-w-[16px] h-[16px] px-1 rounded-full bg-long text-ink text-[9.5px] font-black flex items-center justify-center border border-ink">
                 {liveCount}
               </span>
             )}
             {t.id === "wins" && winsCount > 0 && tab !== "wins" && (
-              <span className="absolute top-1 right-2.5 w-2 h-2 rounded-full bg-aqua border border-ink" />
+              <span className="absolute top-1 right-1.5 w-2 h-2 rounded-full bg-aqua border border-ink" />
             )}
           </button>
         );

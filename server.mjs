@@ -2,6 +2,18 @@ import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import {
+  closeSnap,
+  createSnap,
+  getLeaderboard,
+  getPublicSnap,
+  getRecentGlobalSnaps,
+  getUserWithSnaps,
+  lockSnapBe,
+  resetUserPaper,
+  updateUserProfile,
+  upsertSession,
+} from "./db.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DIST_DIR = path.join(__dirname, "dist");
@@ -18,6 +30,13 @@ const WATCH_COINS = [
   { symbol: "AAVE", marketId: 27, bnSym: "AAVEUSDT", pxDec: 2 },
   { symbol: "AVAX", marketId: 9, bnSym: "AVAXUSDT", pxDec: 2 },
 ];
+
+const INTERVAL_MS = {
+  "1m": 60_000,
+  "5m": 300_000,
+  "15m": 900_000,
+  "1h": 3_600_000,
+};
 
 const MIME = {
   ".html": "text/html; charset=utf-8",
@@ -37,7 +56,7 @@ function readJson(req) {
     let raw = "";
     req.on("data", (c) => {
       raw += c;
-      if (raw.length > 32_768) reject(new Error("Payload too large"));
+      if (raw.length > 65_536) reject(new Error("Payload too large"));
     });
     req.on("end", () => {
       try {
@@ -50,6 +69,11 @@ function readJson(req) {
   });
 }
 
+function sendJson(res, status, data) {
+  res.writeHead(status, { "Content-Type": "application/json", "Cache-Control": "no-store" });
+  res.end(JSON.stringify(data));
+}
+
 let lighterCache = { updatedAt: "", bySymbol: {} };
 let lighterCacheAt = 0;
 
@@ -57,7 +81,6 @@ async function fetchLighterBooks() {
   if (Date.now() - lighterCacheAt < 8_000 && Object.keys(lighterCache.bySymbol).length >= 5) {
     return lighterCache;
   }
-  // Staggered fetch (80ms spacing) prevents Lighter rate limits so ALL 8 markets load reliably!
   const bySymbol = { ...lighterCache.bySymbol };
   for (const { symbol, marketId } of WATCH_COINS) {
     try {
@@ -85,13 +108,45 @@ async function fetchLighterBooks() {
   return lighterCache;
 }
 
+const candleCache = new Map();
+
+async function fetchCandles(coin, interval) {
+  const cleanCoin = WATCH_COINS.some((c) => c.symbol === coin) ? coin : "BTC";
+  const cleanInt = INTERVAL_MS[interval] ? interval : "5m";
+  const key = `${cleanCoin}:${cleanInt}`;
+  const cached = candleCache.get(key);
+  if (cached && Date.now() - cached.at < 8_000) return cached.data;
+
+  const bars = 64;
+  const endTime = Date.now();
+  const startTime = endTime - INTERVAL_MS[cleanInt] * (bars + 4);
+
+  const hlRes = await fetch("https://api.hyperliquid.xyz/info", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      type: "candleSnapshot",
+      req: { coin: cleanCoin, interval: cleanInt, startTime, endTime },
+    }),
+  });
+  const raw = hlRes.ok ? await hlRes.json() : [];
+  const candles = (Array.isArray(raw) ? raw : []).slice(-bars).map((c) => ({
+    t: Number(c.t || c.T || 0),
+    o: Number(c.o),
+    h: Number(c.h),
+    l: Number(c.l),
+    c: Number(c.c),
+    v: Number(c.v || 0),
+  }));
+
+  const data = { coin: cleanCoin, interval: cleanInt, updatedAt: new Date().toISOString(), candles };
+  candleCache.set(key, { at: Date.now(), data });
+  return data;
+}
+
 let wallsCache = null;
 let wallsCacheAt = 0;
 
-/**
- * Unified server-side 3-DEX Wall & Orderflow Engine (Binance + Hyperliquid + Lighter).
- * Eliminates browser CORS & regional Binance geo-blocks so 100% of global users load in <50ms.
- */
 async function fetchUnifiedWalls() {
   if (wallsCache && Date.now() - wallsCacheAt < 5_000) return wallsCache;
 
@@ -248,7 +303,7 @@ const server = http.createServer(async (req, res) => {
   try {
     const url = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
     res.setHeader("Access-Control-Allow-Origin", "*");
-    res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+    res.setHeader("Access-Control-Allow-Methods", "GET, POST, PATCH, OPTIONS");
     res.setHeader("Access-Control-Allow-Headers", "Content-Type");
 
     if (req.method === "OPTIONS") {
@@ -258,44 +313,110 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (url.pathname === "/api/health") {
-      res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ ok: true, service: "snapperp", ts: Date.now() }));
-      return;
+      return sendJson(res, 200, { ok: true, service: "snapperp", db: "sqlite-wal", ts: Date.now() });
     }
 
     if (url.pathname === "/api/walls") {
-      const data = await fetchUnifiedWalls();
-      res.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" });
-      res.end(JSON.stringify(data));
-      return;
+      return sendJson(res, 200, await fetchUnifiedWalls());
+    }
+
+    if (url.pathname === "/api/candles") {
+      const coin = String(url.searchParams.get("coin") || "BTC").toUpperCase();
+      const interval = String(url.searchParams.get("interval") || "5m");
+      return sendJson(res, 200, await fetchCandles(coin, interval));
     }
 
     if (url.pathname === "/api/lighter-books") {
-      const data = await fetchLighterBooks();
-      res.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" });
-      res.end(JSON.stringify(data));
-      return;
+      return sendJson(res, 200, await fetchLighterBooks());
     }
 
+    // ─── SQLite User Management & Product Engine APIs ───
+    if (url.pathname === "/api/auth/session" && req.method === "POST") {
+      const body = await readJson(req);
+      const data = upsertSession({
+        walletAddress: body.walletAddress,
+        guestId: body.guestId,
+        referredBy: body.referredBy,
+      });
+      return sendJson(res, 200, data);
+    }
+
+    if (url.pathname === "/api/user/profile" && req.method === "PATCH") {
+      const body = await readJson(req);
+      const data = updateUserProfile(String(body.userId || ""), { handle: body.handle });
+      return sendJson(res, 200, data);
+    }
+
+    if (url.pathname === "/api/user/reset-paper" && req.method === "POST") {
+      const body = await readJson(req);
+      const data = resetUserPaper(String(body.userId || ""));
+      return sendJson(res, 200, data);
+    }
+
+    if (url.pathname === "/api/user") {
+      const userId = String(url.searchParams.get("id") || "");
+      const data = getUserWithSnaps(userId);
+      if (!data) return sendJson(res, 404, { error: "User not found" });
+      return sendJson(res, 200, data);
+    }
+
+    if (url.pathname === "/api/snaps" && req.method === "POST") {
+      const body = await readJson(req);
+      const data = createSnap(String(body.userId || ""), body);
+      return sendJson(res, 200, data);
+    }
+
+    if (url.pathname === "/api/snaps/recent") {
+      const limit = Number(url.searchParams.get("limit") || 30);
+      return sendJson(res, 200, { snaps: getRecentGlobalSnaps(limit) });
+    }
+
+    if (url.pathname.startsWith("/api/snaps/") && req.method === "PATCH") {
+      const snapId = decodeURIComponent(url.pathname.slice("/api/snaps/".length));
+      const body = await readJson(req);
+      if (body.action === "lock_be") {
+        return sendJson(res, 200, lockSnapBe(snapId, body.slPx));
+      }
+      if (body.action === "close") {
+        return sendJson(
+          res,
+          200,
+          closeSnap(snapId, {
+            exitPx: body.exitPx,
+            reason: body.reason || "MANUAL",
+            pnlUsdOverride: body.pnlUsdOverride ?? null,
+          })
+        );
+      }
+      return sendJson(res, 400, { error: "Invalid snap action" });
+    }
+
+    if (url.pathname.startsWith("/api/snap/")) {
+      const snapId = decodeURIComponent(url.pathname.slice("/api/snap/".length));
+      const snap = getPublicSnap(snapId);
+      if (!snap) return sendJson(res, 404, { error: "Snap receipt not found" });
+      return sendJson(res, 200, { snap });
+    }
+
+    if (url.pathname === "/api/leaderboard") {
+      const limit = Number(url.searchParams.get("limit") || 25);
+      return sendJson(res, 200, getLeaderboard(limit));
+    }
+
+    // ─── Non-Custodial Lighter Account Reader ───
     if (url.pathname === "/api/lighter-account") {
       const addr = String(url.searchParams.get("address") || "").trim();
       if (!/^0x[a-fA-F0-9]{40}$/.test(addr)) {
-        res.writeHead(400, { "Content-Type": "application/json" });
-        res.end(JSON.stringify({ error: "Valid 0x address required" }));
-        return;
+        return sendJson(res, 400, { error: "Valid 0x address required" });
       }
       const r = await fetch(`${LIGHTER_REST}/api/v1/account?by=l1_address&value=${addr}`);
       if (!r.ok) {
-        res.writeHead(200, { "Content-Type": "application/json" });
-        res.end(JSON.stringify({ found: false, accountIndex: null, collateral: 0, available: 0, positions: [] }));
-        return;
+        return sendJson(res, 200, { found: false, accountIndex: null, collateral: 0, available: 0, positions: [] });
       }
       const j = await r.json();
       const acc = j?.accounts?.[0];
       if (!acc) {
-        res.writeHead(200, { "Content-Type": "application/json" });
-        res.end(JSON.stringify({ found: false, accountIndex: null, collateral: 0, available: 0, positions: [] }));
-        return;
+        return sendJson(res, 200, { found: false, accountIndex: null, collateral: 0, available: 0, positions: [] });
       }
       const positions = (acc.positions || [])
         .filter((p) => Math.abs(Number(p.position || 0)) > 0 || Number(p.open_order_count || 0) > 0)
@@ -307,30 +428,24 @@ const server = http.createServer(async (req, res) => {
           uPnL: Number(p.unrealized_pnl || 0),
           openOrders: Number(p.open_order_count || 0),
         }));
-      res.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" });
-      res.end(
-        JSON.stringify({
-          found: true,
-          accountIndex: Number(acc.index || 0),
-          collateral: Number(acc.collateral || 0),
-          available: Number(acc.available_balance || 0),
-          positions,
-        })
-      );
-      return;
+      return sendJson(res, 200, {
+        found: true,
+        accountIndex: Number(acc.index || 0),
+        collateral: Number(acc.collateral || 0),
+        available: Number(acc.available_balance || 0),
+        positions,
+      });
     }
 
-    // Verified live Relay quote supporting BOTH Lighter L2 ($0.02 fee, chainId 3586256) AND Hyperliquid (chainId 1337)!
+    // ─── Live Relay Bridge Quote (Lighter L2 & Hyperliquid) ───
     if (url.pathname === "/api/relay-quote" && req.method === "POST") {
       const body = await readJson(req);
       const user = String(body.user || "");
-      const destination = String(body.destination || "lighter"); // "lighter" | "hyperliquid"
+      const destination = String(body.destination || "lighter");
       const originChainId = Number(body.originChainId || 8453);
       const amountUsd = Number(body.amountUsd || 0);
       if (!/^0x[a-fA-F0-9]{40}$/.test(user) || amountUsd < 2 || amountUsd > 100000) {
-        res.writeHead(400, { "Content-Type": "application/json" });
-        res.end(JSON.stringify({ error: "Enter a valid wallet address and deposit amount (>= $2 USDC)." }));
-        return;
+        return sendJson(res, 400, { error: "Enter a valid wallet address and deposit amount (>= $2 USDC)." });
       }
 
       const originUsdc =
@@ -347,25 +462,20 @@ const server = http.createServer(async (req, res) => {
           originChainId,
           destinationChainId: 1337,
           originCurrency: originUsdc,
-          destinationCurrency: "0x00000000000000000000000000000000", // 32-char Hyperliquid Perps USDC
+          destinationCurrency: "0x00000000000000000000000000000000",
           amount: amountBaseUnits,
           tradeType: "EXACT_INPUT",
         };
       } else {
-        // Resolve the user's Lighter L2 account index automatically
         const ltAccRes = await fetch(`${LIGHTER_REST}/api/v1/account?by=l1_address&value=${user}`).then((r) =>
           r.ok ? r.json() : null
         );
         const accIdx = ltAccRes?.accounts?.[0]?.index;
         if (accIdx == null) {
-          res.writeHead(400, { "Content-Type": "application/json" });
-          res.end(
-            JSON.stringify({
-              error:
-                "No Lighter L2 account found for this wallet yet. Click 'Open Lighter' once to activate your free L2 account, then bridge here for ~$0.02!",
-            })
-          );
-          return;
+          return sendJson(res, 400, {
+            error:
+              "No Lighter L2 account found for this wallet yet. Click 'Open official Lighter app' once to activate your free L2 account, then bridge here for ~$0.02!",
+          });
         }
         quotePayload = {
           user,
@@ -373,7 +483,7 @@ const server = http.createServer(async (req, res) => {
           originChainId,
           destinationChainId: 3586256,
           originCurrency: originUsdc,
-          destinationCurrency: "0", // Lighter Perp USDC
+          destinationCurrency: "0",
           amount: amountBaseUnits,
           tradeType: "EXACT_INPUT",
         };
@@ -385,11 +495,10 @@ const server = http.createServer(async (req, res) => {
         body: JSON.stringify(quotePayload),
       });
       const relayJson = await relayRes.json().catch(() => ({}));
-      res.writeHead(relayRes.ok ? 200 : 400, { "Content-Type": "application/json", "Cache-Control": "no-store" });
-      res.end(JSON.stringify(relayJson));
-      return;
+      return sendJson(res, relayRes.ok ? 200 : 400, relayJson);
     }
 
+    // ─── Static SPA Delivery ───
     const safeRel = path.normalize(url.pathname).replace(/^(\.\.[/\\])+/, "");
     let filePath = path.join(DIST_DIR, safeRel === "/" ? "index.html" : safeRel);
     if (!filePath.startsWith(DIST_DIR) || !fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
@@ -402,11 +511,10 @@ const server = http.createServer(async (req, res) => {
     });
     fs.createReadStream(filePath).pipe(res);
   } catch (err) {
-    res.writeHead(500, { "Content-Type": "application/json" });
-    res.end(JSON.stringify({ error: err?.message || "Server error" }));
+    sendJson(res, 500, { error: err?.message || "Server error" });
   }
 });
 
 server.listen(PORT, "0.0.0.0", () => {
-  console.log(`[SnapPerp] Live on http://0.0.0.0:${PORT}`);
+  console.log(`[SnapPerp] Live on http://0.0.0.0:${PORT} (SQLite WAL + Candles + 3-DEX Engine)`);
 });

@@ -6,7 +6,10 @@
 ![Stack](https://img.shields.io/badge/React%2018-TypeScript%20%7C%20Tailwind%20%7C%20Motion%20%7C%20viem-16122b)
 ![DEX](https://img.shields.io/badge/Hyperliquid%20L1%20%2B%20Lighter%20L2-Non--Custodial-3ddc97)
 
-## What's Inside (`v2.0.0`)
+## What's Inside (`v3.0.0`)
+- **Live Interactive Candlestick Charts (`CandleChart`):** Real Hyperliquid OHLCV candles (`1m / 5m / 15m / 1h`) with Entry, Stop-Loss, and Take-Profit overlay lines right inside the Swipe Cards, Live Guarding Room, and Desktop Studio!
+- **Interactive Trading Tables (`Wall Matrix` · `My Snaps` · `Global Leaderboard & Tape`):** All 8 perps side-by-side with 1-click card loading, DB-persisted user snap history with 1-tap X sharing, and real-time trader rankings.
+- **SQLite WAL User Management & Product Engine (`db.mjs`):** Persistent user profiles, editable handles, seamless guest-to-wallet account merge, referral tracking, XP/streaks/play balance persistence, and shareable public snap receipt permalinks (`https://snapperp.tech/?snap=SP-...`).
 - **Neo-Cute Sticker Swipe Deck (`Cards`):** Drag right to **Snap**, drag left to **Skip**! Powered by `motion/react`, reactive Ted mascot moods, Web Audio pops/chimes, and `canvas-confetti` bursts.
 - **Live 3-DEX Order-Book Tug-of-War:** Server-side `/api/walls` aggregates real-time bid/ask walls and 5m taker flow across **Binance Futures**, **Hyperliquid L2**, and **Lighter L2** across 8 liquid perps (`BTC`, `ETH`, `SOL`, `HYPE`, `ZEC`, `SUI`, `AAVE`, `AVAX`).
 - **Ted's Guarding Room (`Live`):** Live ticking PnL with a **3-Rung Profit Ratchet Ladder** (`Cut risk` → `Lock BE+` → `Trail profit`) and 1-tap `Lock BE+` / `Close Now` on both Practice and real Hyperliquid L1 positions.

@@ -1,8 +1,9 @@
 import { useState, type ReactNode } from "react";
 import { AnimatePresence, motion, useMotionValue, useTransform } from "motion/react";
-import { RefreshCw, Sparkles, Info, ChevronRight } from "lucide-react";
+import { RefreshCw, Sparkles, Info, CandlestickChart, ChevronRight } from "lucide-react";
 import { buildScalpPlan, type ComputedScalpPlan, type MarketWallSnapshot } from "../lib/wall-scanner";
 import WallMeter from "./WallMeter";
+import CandleChart from "./CandleChart";
 import { Bolt, Stat, fmtPx } from "./Bits";
 import Teddy from "./Teddy";
 
@@ -22,6 +23,8 @@ function tedCommentary(m: MarketWallSnapshot): string {
 
 export default function SwipeCardDeck({
   markets,
+  selectedSymbol,
+  onSelectSymbol,
   mids,
   loading,
   mode,
@@ -33,6 +36,8 @@ export default function SwipeCardDeck({
   onSwipeSound,
 }: {
   markets: MarketWallSnapshot[];
+  selectedSymbol: string;
+  onSelectSymbol: (sym: string) => void;
   mids: Record<string, number>;
   loading: boolean;
   mode: "PAPER" | "LIVE";
@@ -43,8 +48,7 @@ export default function SwipeCardDeck({
   onRefresh: () => void;
   onSwipeSound: () => void;
 }) {
-  const [idx, setIdx] = useState(0);
-  const [showBook, setShowBook] = useState(false);
+  const [cardView, setCardView] = useState<"default" | "chart" | "book">("default");
 
   if (loading && markets.length === 0) {
     return (
@@ -75,7 +79,8 @@ export default function SwipeCardDeck({
     );
   }
 
-  const safeIdx = idx % markets.length;
+  const foundIdx = markets.findIndex((m) => m.symbol === selectedSymbol);
+  const safeIdx = foundIdx >= 0 ? foundIdx : 0;
   const market = markets[safeIdx];
   const liveMid = mids[market.symbol] || market.livePx;
   const liveMarket = { ...market, livePx: liveMid };
@@ -84,18 +89,17 @@ export default function SwipeCardDeck({
 
   const skip = () => {
     onSwipeSound();
-    setShowBook(false);
-    setIdx((i) => (i + 1) % markets.length);
+    const nextMarket = markets[(safeIdx + 1) % markets.length];
+    onSelectSymbol(nextMarket.symbol);
   };
 
-  const selectCoin = (i: number) => {
+  const selectCoin = (sym: string) => {
     onSwipeSound();
-    setShowBook(false);
-    setIdx(i);
+    onSelectSymbol(sym);
   };
 
   return (
-    <div className="px-4 sm:px-5">
+    <div className="px-4 sm:px-5 lg:px-0">
       {/* Scrollable coin switcher pills with live side dot */}
       <div className="flex gap-1.5 pt-2 pb-1 overflow-x-auto no-scrollbar">
         {markets.map((c, i) => {
@@ -104,7 +108,7 @@ export default function SwipeCardDeck({
           return (
             <button
               key={c.symbol}
-              onClick={() => selectCoin(i)}
+              onClick={() => selectCoin(c.symbol)}
               className={`shrink-0 h-10 px-3 rounded-[14px] font-extrabold text-[13px] sticker-sm press flex items-center gap-1.5 ${
                 active ? "bg-aqua text-ink" : "bg-white text-ink"
               }`}
@@ -162,16 +166,29 @@ export default function SwipeCardDeck({
                 </div>
               </div>
 
-              <div className="flex items-center gap-1.5 shrink-0">
+              <div className="flex items-center gap-1 shrink-0">
                 <button
                   type="button"
                   onClick={(e) => {
                     e.stopPropagation();
-                    setShowBook((v) => !v);
+                    setCardView((v) => (v === "chart" ? "default" : "chart"));
+                  }}
+                  title="Toggle live candlestick chart"
+                  className={`w-8 h-8 rounded-full border-2 border-ink flex items-center justify-center press ${
+                    cardView === "chart" ? "bg-aqua" : "bg-ground"
+                  }`}
+                >
+                  <CandlestickChart className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setCardView((v) => (v === "book" ? "default" : "book"));
                   }}
                   title="Toggle 3-DEX order book details"
                   className={`w-8 h-8 rounded-full border-2 border-ink flex items-center justify-center press ${
-                    showBook ? "bg-lemon" : "bg-ground"
+                    cardView === "book" ? "bg-lemon" : "bg-ground"
                   }`}
                 >
                   <Info className="w-3.5 h-3.5" />
@@ -199,50 +216,68 @@ export default function SwipeCardDeck({
               </span>
             </div>
 
-            {/* 3-DEX Tug-of-War Wall Meter */}
-            <WallMeter
-              compositeWallPct={market.compositeWallPct}
-              bnImbPct={market.bnImbPct}
-              hlImbPct={market.hlImbPct}
-              ltImbPct={market.ltImbPct}
-              hasBinance={market.symbol !== "HYPE"}
-            />
-
-            {/* Optional Deep Book Details OR Entry/Stop/Target */}
-            {showBook ? (
-              <div className="bg-ground rounded-2xl border-2 border-ink p-3 flex flex-col gap-2 text-xs font-extrabold">
-                <div className="flex justify-between gap-2">
-                  <span className="text-muted">Key Bid Shelf</span>
-                  <span className="text-long-ink font-mono truncate">{market.keyBidWall}</span>
-                </div>
-                <div className="flex justify-between gap-2">
-                  <span className="text-muted">Key Ask Ceiling</span>
-                  <span className="text-short-ink font-mono truncate">{market.keyAskWall}</span>
-                </div>
-                <div className="flex justify-between gap-2">
-                  <span className="text-muted">5m Taker Buy Flow</span>
-                  <span className="font-mono">{market.takerBuy5mPct.toFixed(1)}%</span>
-                </div>
-                <div className="flex justify-between gap-2">
-                  <span className="text-muted">Funding · OI</span>
-                  <span className="font-mono">
-                    {market.fundingAnnPct >= 0 ? "+" : ""}
-                    {market.fundingAnnPct.toFixed(1)}% · ${market.oiUsdM.toFixed(0)}M
-                  </span>
-                </div>
-                <div className="flex justify-between gap-2">
-                  <span className="text-muted">Auto-Ratchet BE+</span>
-                  <span className="text-long-ink font-mono">
-                    {fmtPx(plan.beTriggerPx, market.pxDecimals)}
-                  </span>
-                </div>
+            {/* Mode 1: Inline Live Candle Chart inside the card! */}
+            {cardView === "chart" ? (
+              <div onPointerDown={(e) => e.stopPropagation()}>
+                <CandleChart
+                  symbol={market.symbol}
+                  pxDecimals={market.pxDecimals}
+                  livePx={liveMid}
+                  entryPx={plan.entryPx}
+                  slPx={plan.slPx}
+                  tpPx={plan.tpPx}
+                  side={market.side}
+                  compact
+                />
               </div>
             ) : (
-              <div className="grid grid-cols-3 gap-2">
-                <Stat label="Entry" value={fmtPx(plan.entryPx, market.pxDecimals)} />
-                <Stat label="Stop" value={fmtPx(plan.slPx, market.pxDecimals)} tone="stop" />
-                <Stat label="Target" value={fmtPx(plan.tpPx, market.pxDecimals)} tone="target" />
-              </div>
+              <>
+                {/* 3-DEX Tug-of-War Wall Meter */}
+                <WallMeter
+                  compositeWallPct={market.compositeWallPct}
+                  bnImbPct={market.bnImbPct}
+                  hlImbPct={market.hlImbPct}
+                  ltImbPct={market.ltImbPct}
+                  hasBinance={market.symbol !== "HYPE"}
+                />
+
+                {/* Mode 2: Book details OR Entry/Stop/Target */}
+                {cardView === "book" ? (
+                  <div className="bg-ground rounded-2xl border-2 border-ink p-3 flex flex-col gap-1.5 text-xs font-extrabold">
+                    <div className="flex justify-between gap-2">
+                      <span className="text-muted">Key Bid Shelf</span>
+                      <span className="text-long-ink font-mono truncate">{market.keyBidWall}</span>
+                    </div>
+                    <div className="flex justify-between gap-2">
+                      <span className="text-muted">Key Ask Ceiling</span>
+                      <span className="text-short-ink font-mono truncate">{market.keyAskWall}</span>
+                    </div>
+                    <div className="flex justify-between gap-2">
+                      <span className="text-muted">5m Taker Buy Flow</span>
+                      <span className="font-mono">{market.takerBuy5mPct.toFixed(1)}%</span>
+                    </div>
+                    <div className="flex justify-between gap-2">
+                      <span className="text-muted">Funding · OI</span>
+                      <span className="font-mono">
+                        {market.fundingAnnPct >= 0 ? "+" : ""}
+                        {market.fundingAnnPct.toFixed(1)}% · ${market.oiUsdM.toFixed(0)}M
+                      </span>
+                    </div>
+                    <div className="flex justify-between gap-2">
+                      <span className="text-muted">Auto-Ratchet BE+</span>
+                      <span className="text-long-ink font-mono">
+                        {fmtPx(plan.beTriggerPx, market.pxDecimals)}
+                      </span>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-3 gap-2">
+                    <Stat label="Entry" value={fmtPx(plan.entryPx, market.pxDecimals)} />
+                    <Stat label="Stop" value={fmtPx(plan.slPx, market.pxDecimals)} tone="stop" />
+                    <Stat label="Target" value={fmtPx(plan.tpPx, market.pxDecimals)} tone="target" />
+                  </div>
+                )}
+              </>
             )}
 
             {/* Risk Chips */}
@@ -322,11 +357,10 @@ export default function SwipeCardDeck({
         </button>
       </div>
 
-      {/* Subtle swipe hint & safety footer */}
-      <div className="flex items-center justify-center gap-1.5 text-[11px] font-extrabold text-muted pt-2.5 pb-28 text-center px-4">
+      <div className="flex items-center justify-center gap-1.5 text-[11px] font-extrabold text-muted pt-2.5 pb-28 lg:pb-6 text-center px-4">
         <span>
           {mode === "PAPER"
-            ? "Drag right to snap, left to skip · $1,000 play money on live 3-DEX prices."
+            ? "Drag right to snap · tap candle icon for chart · saved to your SnapPerp DB."
             : "Signs via your non-custodial Hyperliquid 1-Tap session agent · atomic SL & TP on L1."}
         </span>
         <button
@@ -341,7 +375,6 @@ export default function SwipeCardDeck({
   );
 }
 
-/** Drag right = Snap, drag left = Skip — with juicy floating sticker stamps! */
 function SwipeableStickerCard({
   children,
   isLong,
@@ -374,7 +407,6 @@ function SwipeableStickerCard({
       exit={{ x: -290, opacity: 0, rotate: -12 }}
       transition={{ type: "spring", stiffness: 390, damping: 30 }}
     >
-      {/* Floating SNAP stamp when dragging right */}
       <motion.div
         style={{ opacity: snapOpacity }}
         className={`pointer-events-none absolute top-5 left-5 z-20 px-3 py-1 rounded-xl border-[2.5px] border-ink font-display font-bold text-lg -rotate-12 shadow-[3px_3px_0_#16122b] ${
@@ -384,7 +416,6 @@ function SwipeableStickerCard({
         ⚡ SNAP {isLong ? "LONG!" : "SHORT!"}
       </motion.div>
 
-      {/* Floating SKIP stamp when dragging left */}
       <motion.div
         style={{ opacity: skipOpacity }}
         className="pointer-events-none absolute top-5 right-5 z-20 px-3 py-1 rounded-xl border-[2.5px] border-ink bg-lemon text-ink font-display font-bold text-lg rotate-12 shadow-[3px_3px_0_#16122b]"

@@ -1,0 +1,418 @@
+import { useState } from "react";
+import { Share2, Trophy, Activity, Layers, ArrowUpRight, RefreshCw } from "lucide-react";
+import type { MarketWallSnapshot } from "../lib/wall-scanner";
+import type { DbSnapRecord, LeaderboardResponse } from "../lib/api";
+import { Flame, fmtPx, shortAddr } from "./Bits";
+
+type TableTab = "scanner" | "snaps" | "leaderboard";
+
+const APP_ORIGIN =
+  (import.meta.env.VITE_APP_URL as string | undefined) ||
+  (typeof window !== "undefined" ? window.location.origin : "https://snapperp.tech");
+
+function timeAgo(ts: number): string {
+  const sec = Math.max(1, Math.floor((Date.now() - ts) / 1000));
+  if (sec < 60) return `${sec}s`;
+  if (sec < 3600) return `${Math.floor(sec / 60)}m`;
+  if (sec < 86400) return `${Math.floor(sec / 3600)}h`;
+  return `${Math.floor(sec / 86400)}d`;
+}
+
+export default function TradingTablesView({
+  markets,
+  selectedSymbol,
+  myOpenSnaps,
+  myClosedSnaps,
+  recentGlobalSnaps,
+  leaderboard,
+  userRefCode,
+  onSelectCoin,
+  onOpenReceipt,
+  onRefreshTables,
+  compact = false,
+}: {
+  markets: MarketWallSnapshot[];
+  selectedSymbol: string;
+  myOpenSnaps: DbSnapRecord[];
+  myClosedSnaps: DbSnapRecord[];
+  recentGlobalSnaps: DbSnapRecord[];
+  leaderboard: LeaderboardResponse | null;
+  userRefCode: string;
+  onSelectCoin: (symbol: string) => void;
+  onOpenReceipt: (snap: DbSnapRecord) => void;
+  onRefreshTables: () => void;
+  compact?: boolean;
+}) {
+  const [subTab, setSubTab] = useState<TableTab>("scanner");
+  const [snapFilter, setSnapFilter] = useState<"ALL" | "OPEN" | "WINS" | "LIVE">("ALL");
+
+  const allMySnaps = [...myOpenSnaps, ...myClosedSnaps];
+  const filteredMySnaps = allMySnaps.filter((s) => {
+    if (snapFilter === "OPEN") return s.status === "OPEN";
+    if (snapFilter === "WINS") return s.status === "CLOSED" && s.pnlUsd > 0;
+    if (snapFilter === "LIVE") return s.mode === "LIVE";
+    return true;
+  });
+
+  function shareSnapOnX(s: DbSnapRecord) {
+    const pnlPart =
+      s.status === "CLOSED"
+        ? `${s.pnlUsd >= 0 ? "+" : "-"}$${Math.abs(s.pnlUsd).toFixed(2)} (${s.rMultiple >= 0 ? "+" : ""}${s.rMultiple.toFixed(2)}R)`
+        : `LIVE @ ${fmtPx(s.entryPx)}`;
+    const text = `Just snapped ${s.side} ${s.symbol}-PERP · ${pnlPart} on SnapPerp 🧸⚡`;
+    const link = `${APP_ORIGIN}/?snap=${encodeURIComponent(s.id)}&ref=${encodeURIComponent(userRefCode)}`;
+    window.open(
+      `https://x.com/intent/post?text=${encodeURIComponent(text)}&url=${encodeURIComponent(link)}`,
+      "_blank",
+      "noopener,noreferrer"
+    );
+  }
+
+  return (
+    <div className={compact ? "flex flex-col gap-3" : "px-4 sm:px-5 pb-28 flex flex-col gap-3"}>
+      {/* Table Mode Switcher */}
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center gap-1.5 bg-white p-1 rounded-[18px] border-2 border-ink shadow-[3px_3px_0_#16122b] overflow-x-auto no-scrollbar">
+          {[
+            { id: "scanner" as const, label: "Wall Matrix", icon: <Layers className="w-3.5 h-3.5" /> },
+            {
+              id: "snaps" as const,
+              label: `My Snaps (${allMySnaps.length})`,
+              icon: <Activity className="w-3.5 h-3.5" />,
+            },
+            { id: "leaderboard" as const, label: "Leaderboard", icon: <Trophy className="w-3.5 h-3.5" /> },
+          ].map((t) => (
+            <button
+              key={t.id}
+              onClick={() => setSubTab(t.id)}
+              className={`px-3 py-1.5 rounded-[13px] text-xs font-extrabold inline-flex items-center gap-1.5 whitespace-nowrap transition-colors ${
+                subTab === t.id ? "bg-lemon text-ink border-2 border-ink" : "text-muted hover:text-ink"
+              }`}
+            >
+              {t.icon}
+              {t.label}
+            </button>
+          ))}
+        </div>
+
+        <button
+          onClick={onRefreshTables}
+          title="Refresh tables"
+          className="w-9 h-9 rounded-full bg-white sticker-sm press flex items-center justify-center shrink-0"
+        >
+          <RefreshCw className="w-3.5 h-3.5" />
+        </button>
+      </div>
+
+      {/* TAB 1: LIVE 3-DEX SCANNER MATRIX TABLE */}
+      {subTab === "scanner" && (
+        <div className="bg-white rounded-[22px] sticker overflow-hidden">
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse text-xs">
+              <thead>
+                <tr className="bg-lilac border-b-2 border-ink text-[10.5px] uppercase tracking-wider text-ink">
+                  <th className="py-2.5 px-3 font-black">Perp</th>
+                  <th className="py-2.5 px-2 font-black">Price / 24h</th>
+                  <th className="py-2.5 px-2 font-black">3-DEX Wall</th>
+                  <th className="py-2.5 px-2 font-black hidden sm:table-cell">BN / HL / LT</th>
+                  <th className="py-2.5 px-2 font-black">Signal</th>
+                  <th className="py-2.5 px-3 font-black text-right">Action</th>
+                </tr>
+              </thead>
+              <tbody>
+                {markets.map((m) => {
+                  const selected = m.symbol === selectedSymbol;
+                  const isLong = m.side === "LONG";
+                  return (
+                    <tr
+                      key={m.symbol}
+                      onClick={() => onSelectCoin(m.symbol)}
+                      className={`border-b border-ink/10 cursor-pointer transition-colors ${
+                        selected ? "bg-aqua/35" : "hover:bg-ground/70"
+                      }`}
+                    >
+                      <td className="py-2.5 px-3 font-display font-bold text-sm">
+                        <div className="flex items-center gap-1.5">
+                          <span
+                            className={`w-2 h-2 rounded-full border border-ink ${
+                              isLong ? "bg-long" : "bg-short"
+                            }`}
+                          />
+                          {m.symbol}
+                        </div>
+                      </td>
+                      <td className="py-2.5 px-2 font-mono">
+                        <div className="font-bold">{fmtPx(m.livePx, m.pxDecimals)}</div>
+                        <div className={`text-[10.5px] font-extrabold ${m.chg24hPct >= 0 ? "text-long-ink" : "text-short-ink"}`}>
+                          {m.chg24hPct >= 0 ? "+" : ""}
+                          {m.chg24hPct.toFixed(1)}%
+                        </div>
+                      </td>
+                      <td className="py-2.5 px-2">
+                        <span
+                          className={`inline-block font-mono font-bold text-[11px] px-2 py-0.5 rounded-full border border-ink ${
+                            isLong ? "bg-long-tint text-long-ink" : "bg-short-tint text-short-ink"
+                          }`}
+                        >
+                          {m.compositeWallPct >= 0 ? "+" : ""}
+                          {m.compositeWallPct.toFixed(0)}%
+                        </span>
+                      </td>
+                      <td className="py-2.5 px-2 font-mono text-[10.5px] text-muted hidden sm:table-cell">
+                        {m.symbol === "HYPE" ? "—" : `${m.bnImbPct >= 0 ? "+" : ""}${Math.round(m.bnImbPct)}`} /{" "}
+                        {m.hlImbPct >= 0 ? "+" : ""}
+                        {Math.round(m.hlImbPct)} / {m.ltImbPct >= 0 ? "+" : ""}
+                        {Math.round(m.ltImbPct)}
+                      </td>
+                      <td className="py-2.5 px-2">
+                        <div className="font-extrabold text-[11px]">{m.side}</div>
+                        <div className="text-[10px] text-muted font-bold">{m.confidence}% conf</div>
+                      </td>
+                      <td className="py-2.5 px-3 text-right">
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onSelectCoin(m.symbol);
+                          }}
+                          className={`px-2.5 py-1 rounded-xl border-2 border-ink font-extrabold text-[11px] press ${
+                            selected ? "bg-lemon" : "bg-white"
+                          }`}
+                        >
+                          {selected ? "Active" : "Load ⚡"}
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* TAB 2: MY DB-PERSISTED SNAPS TABLE */}
+      {subTab === "snaps" && (
+        <div className="bg-white rounded-[22px] sticker overflow-hidden">
+          <div className="flex items-center justify-between gap-2 px-3 py-2.5 bg-ground border-b-2 border-ink">
+            <div className="flex gap-1.5">
+              {(["ALL", "OPEN", "WINS", "LIVE"] as const).map((f) => (
+                <button
+                  key={f}
+                  onClick={() => setSnapFilter(f)}
+                  className={`px-2.5 py-1 rounded-full text-[10.5px] font-extrabold border border-ink ${
+                    snapFilter === f ? "bg-aqua text-ink" : "bg-white text-muted"
+                  }`}
+                >
+                  {f}
+                </button>
+              ))}
+            </div>
+            <span className="text-[10.5px] font-extrabold text-muted">Synced to SQLite DB</span>
+          </div>
+
+          {filteredMySnaps.length === 0 ? (
+            <div className="p-8 text-center text-xs font-extrabold text-muted">
+              No snaps here yet — swipe a card to record your first scalp in the database!
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr className="bg-lilac/60 border-b border-ink/20 text-[10.5px] uppercase text-ink">
+                    <th className="py-2 px-3 font-black">Snap</th>
+                    <th className="py-2 px-2 font-black">Entry → Exit</th>
+                    <th className="py-2 px-2 font-black">PnL / R</th>
+                    <th className="py-2 px-3 font-black text-right">Share</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {filteredMySnaps.map((s) => {
+                    const isOpen = s.status === "OPEN";
+                    const green = s.pnlUsd >= 0;
+                    return (
+                      <tr key={s.id} className="border-b border-ink/10 hover:bg-ground/50">
+                        <td className="py-2.5 px-3">
+                          <div className="font-display font-bold text-sm flex items-center gap-1.5">
+                            {s.symbol}
+                            <span
+                              className={`text-[10px] font-extrabold px-1.5 py-0.5 rounded-full border border-ink ${
+                                s.side === "LONG" ? "bg-long-tint text-long-ink" : "bg-short-tint text-short-ink"
+                              }`}
+                            >
+                              {s.side}
+                            </span>
+                          </div>
+                          <div className="text-[10px] font-bold text-muted">
+                            {s.mode} · {timeAgo(s.closedAt || s.openedAt)} ago
+                          </div>
+                        </td>
+                        <td className="py-2.5 px-2 font-mono text-[11px]">
+                          <div>{fmtPx(s.entryPx)}</div>
+                          <div className="text-muted">
+                            {isOpen ? `TP ${fmtPx(s.tpPx)}` : `→ ${fmtPx(s.exitPx || s.entryPx)}`}
+                          </div>
+                        </td>
+                        <td className="py-2.5 px-2">
+                          {isOpen ? (
+                            <span className="px-2 py-0.5 rounded-full bg-lemon border border-ink text-[10.5px] font-extrabold">
+                              OPEN
+                            </span>
+                          ) : (
+                            <div>
+                              <div className={`font-display font-bold text-sm ${green ? "text-long-ink" : "text-short-ink"}`}>
+                                {green ? "+" : "-"}${Math.abs(s.pnlUsd).toFixed(2)}
+                              </div>
+                              <div className="text-[10px] font-mono text-muted">
+                                {s.rMultiple >= 0 ? "+" : ""}
+                                {s.rMultiple.toFixed(2)}R
+                              </div>
+                            </div>
+                          )}
+                        </td>
+                        <td className="py-2.5 px-3 text-right">
+                          <div className="inline-flex items-center gap-1.5">
+                            <button
+                              onClick={() => shareSnapOnX(s)}
+                              title="Share on X"
+                              className="px-2.5 py-1 rounded-xl bg-lemon border-2 border-ink font-extrabold text-[11px] press inline-flex items-center gap-1"
+                            >
+                              <Share2 className="w-3 h-3" /> X
+                            </button>
+                            {!isOpen && (
+                              <button
+                                onClick={() => onOpenReceipt(s)}
+                                title="Open receipt card"
+                                className="px-2 py-1 rounded-xl bg-aqua border-2 border-ink font-extrabold text-[11px] press"
+                              >
+                                <ArrowUpRight className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* TAB 3: GLOBAL SQLITE LEADERBOARD + LIVE COMMUNITY TAPE */}
+      {subTab === "leaderboard" && (
+        <div className="flex flex-col gap-3">
+          {leaderboard && (
+            <div className="grid grid-cols-4 gap-2">
+              {[
+                ["Traders", String(leaderboard.platform.totalTraders)],
+                ["Snaps", String(leaderboard.platform.totalSnaps)],
+                ["Volume", `$${Math.round(leaderboard.platform.totalVolumeUsd).toLocaleString()}`],
+                ["Wins", String(leaderboard.platform.totalWins)],
+              ].map(([k, v]) => (
+                <div key={k} className="bg-white rounded-2xl border-2 border-ink px-2.5 py-2 text-center shadow-[2px_2px_0_#16122b]">
+                  <div className="text-[10px] font-extrabold text-muted">{k}</div>
+                  <div className="font-display font-bold text-sm">{v}</div>
+                </div>
+              ))}
+            </div>
+          )}
+
+          <div className="bg-white rounded-[22px] sticker overflow-hidden">
+            <div className="px-3.5 py-2 bg-lemon border-b-2 border-ink font-display font-bold text-sm flex items-center justify-between">
+              <span>🏆 Top SnapPerp Scalpers</span>
+              <span className="text-[11px] font-extrabold">Live DB Rankings</span>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr className="bg-ground border-b border-ink/20 text-[10.5px] uppercase text-muted">
+                    <th className="py-2 px-3 font-black">#</th>
+                    <th className="py-2 px-2 font-black">Trader</th>
+                    <th className="py-2 px-2 font-black">XP / Streak</th>
+                    <th className="py-2 px-2 font-black">WR</th>
+                    <th className="py-2 px-3 font-black text-right">Net PnL</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {(leaderboard?.traders || []).length === 0 ? (
+                    <tr>
+                      <td colSpan={5} className="py-6 text-center text-muted font-extrabold">
+                        Take the first scalp to claim #1 on the leaderboard!
+                      </td>
+                    </tr>
+                  ) : (
+                    (leaderboard?.traders || []).map((t) => (
+                      <tr key={t.id} className="border-b border-ink/10 hover:bg-ground/60">
+                        <td className="py-2 px-3 font-display font-bold">
+                          {t.rank === 1 ? "🥇" : t.rank === 2 ? "🥈" : t.rank === 3 ? "🥉" : `#${t.rank}`}
+                        </td>
+                        <td className="py-2 px-2">
+                          <div className="font-extrabold">{t.handle}</div>
+                          <div className="text-[10px] font-mono text-muted">
+                            {t.walletAddress ? shortAddr(t.walletAddress) : "Practice Cub"} · {t.snapsCount} snaps
+                          </div>
+                        </td>
+                        <td className="py-2 px-2">
+                          <div className="font-mono font-bold text-[11px]">{t.xp.toLocaleString()} XP</div>
+                          <div className="inline-flex items-center gap-0.5 text-[10.5px] font-extrabold text-muted">
+                            <Flame s={12} /> {t.bestStreak} best
+                          </div>
+                        </td>
+                        <td className="py-2 px-2 font-mono font-bold">{t.winRatePct}%</td>
+                        <td
+                          className={`py-2 px-3 text-right font-display font-bold ${
+                            t.totalPnlUsd >= 0 ? "text-long-ink" : "text-short-ink"
+                          }`}
+                        >
+                          {t.totalPnlUsd >= 0 ? "+" : "-"}${Math.abs(t.totalPnlUsd).toFixed(2)}
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          {/* Live Global Snap Feed */}
+          {recentGlobalSnaps.length > 0 && (
+            <div className="bg-white rounded-[22px] sticker p-3">
+              <div className="font-display font-bold text-sm mb-2">⚡ Live Community Snap Tape</div>
+              <div className="flex flex-col gap-1.5 max-h-[200px] overflow-y-auto">
+                {recentGlobalSnaps.slice(0, 12).map((s) => (
+                  <div
+                    key={s.id}
+                    className="flex items-center justify-between gap-2 bg-ground rounded-xl px-2.5 py-1.5 text-[11.5px] font-extrabold border border-ink/15"
+                  >
+                    <div className="flex items-center gap-1.5 min-w-0 truncate">
+                      <span className="text-ink truncate">{s.handle || "Trader"}</span>
+                      <span
+                        className={`px-1.5 py-0.5 rounded-full text-[10px] border border-ink ${
+                          s.side === "LONG" ? "bg-long-tint text-long-ink" : "bg-short-tint text-short-ink"
+                        }`}
+                      >
+                        {s.side} {s.symbol}
+                      </span>
+                    </div>
+                    <div className="shrink-0 flex items-center gap-2">
+                      {s.status === "CLOSED" ? (
+                        <span className={s.pnlUsd >= 0 ? "text-long-ink font-mono" : "text-short-ink font-mono"}>
+                          {s.pnlUsd >= 0 ? "+" : "-"}${Math.abs(s.pnlUsd).toFixed(2)}
+                        </span>
+                      ) : (
+                        <span className="text-muted font-mono">OPEN</span>
+                      )}
+                      <span className="text-[10px] text-muted">{timeAgo(s.closedAt || s.openedAt)}</span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}

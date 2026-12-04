@@ -1,0 +1,484 @@
+import fs from "node:fs";
+import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
+
+const DATA_DIR = path.join(path.dirname(new URL(import.meta.url).pathname), "data");
+fs.mkdirSync(DATA_DIR, { recursive: true });
+const DB_PATH = path.join(DATA_DIR, "snapperp.db");
+
+const db = new DatabaseSync(DB_PATH);
+db.exec(`
+  PRAGMA journal_mode = WAL;
+  PRAGMA synchronous = NORMAL;
+  PRAGMA foreign_keys = ON;
+
+  CREATE TABLE IF NOT EXISTS users (
+    id TEXT PRIMARY KEY,
+    wallet_address TEXT UNIQUE,
+    handle TEXT NOT NULL,
+    ref_code TEXT UNIQUE NOT NULL,
+    referred_by TEXT,
+    xp INTEGER NOT NULL DEFAULT 120,
+    streak INTEGER NOT NULL DEFAULT 0,
+    best_streak INTEGER NOT NULL DEFAULT 0,
+    paper_cash REAL NOT NULL DEFAULT 1000,
+    wins_count INTEGER NOT NULL DEFAULT 0,
+    losses_count INTEGER NOT NULL DEFAULT 0,
+    total_volume_usd REAL NOT NULL DEFAULT 0,
+    total_pnl_usd REAL NOT NULL DEFAULT 0,
+    anti_tilt INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL,
+    last_seen_at INTEGER NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS snaps (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    symbol TEXT NOT NULL,
+    side TEXT NOT NULL,
+    mode TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'OPEN',
+    size REAL NOT NULL,
+    notional_usd REAL NOT NULL,
+    entry_px REAL NOT NULL,
+    sl_px REAL NOT NULL,
+    tp_px REAL NOT NULL,
+    be_trigger_px REAL NOT NULL,
+    be_locked INTEGER NOT NULL DEFAULT 0,
+    exit_px REAL,
+    risk_usd REAL NOT NULL,
+    pnl_usd REAL NOT NULL DEFAULT 0,
+    r_multiple REAL NOT NULL DEFAULT 0,
+    vibe_tag TEXT NOT NULL DEFAULT '',
+    reason TEXT,
+    tx_hash TEXT,
+    opened_at INTEGER NOT NULL,
+    closed_at INTEGER,
+    FOREIGN KEY (user_id) REFERENCES users(id)
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_snaps_user ON snaps(user_id, opened_at DESC);
+  CREATE INDEX IF NOT EXISTS idx_snaps_recent ON snaps(opened_at DESC);
+  CREATE INDEX IF NOT EXISTS idx_users_ref ON users(referred_by);
+`);
+
+function makeRefCode(seed) {
+  const clean = String(seed || "")
+    .replace(/^0x/i, "")
+    .replace(/[^a-zA-Z0-9]/g, "")
+    .toUpperCase();
+  if (clean.length >= 6) return clean.slice(0, 6);
+  const rand = Math.random().toString(36).slice(2, 8).toUpperCase();
+  return (clean + rand).slice(0, 6);
+}
+
+function makeDefaultHandle(walletAddress, guestId) {
+  if (walletAddress) {
+    return `Ted_${walletAddress.slice(-4).toUpperCase()}`;
+  }
+  const suffix = String(guestId || Math.random().toString(36).slice(2, 6))
+    .replace(/[^a-zA-Z0-9]/g, "")
+    .slice(-4)
+    .toUpperCase();
+  return `Cub_${suffix || "0001"}`;
+}
+
+function sanitizeHandle(raw) {
+  const s = String(raw || "")
+    .trim()
+    .replace(/[^a-zA-Z0-9_.\- ]/g, "")
+    .slice(0, 22);
+  return s.length >= 2 ? s : null;
+}
+
+function formatUserRow(row) {
+  if (!row) return null;
+  const refCountRow = db
+    .prepare("SELECT COUNT(*) AS cnt FROM users WHERE referred_by = ?")
+    .get(row.ref_code);
+  return {
+    id: row.id,
+    walletAddress: row.wallet_address,
+    handle: row.handle,
+    refCode: row.ref_code,
+    referredBy: row.referred_by,
+    referralCount: Number(refCountRow?.cnt || 0),
+    xp: Number(row.xp || 0),
+    streak: Number(row.streak || 0),
+    bestStreak: Number(row.best_streak || 0),
+    paperCash: Number(row.paper_cash ?? 1000),
+    winsCount: Number(row.wins_count || 0),
+    lossesCount: Number(row.losses_count || 0),
+    totalVolumeUsd: Number(row.total_volume_usd || 0),
+    totalPnlUsd: Number(row.total_pnl_usd || 0),
+    antiTilt: Boolean(row.anti_tilt),
+    createdAt: Number(row.created_at),
+    lastSeenAt: Number(row.last_seen_at),
+  };
+}
+
+function formatSnapRow(row) {
+  if (!row) return null;
+  return {
+    id: row.id,
+    userId: row.user_id,
+    handle: row.handle || undefined,
+    walletAddress: row.wallet_address || undefined,
+    refCode: row.ref_code || undefined,
+    symbol: row.symbol,
+    side: row.side,
+    mode: row.mode,
+    status: row.status,
+    size: Number(row.size),
+    notionalUsd: Number(row.notional_usd),
+    entryPx: Number(row.entry_px),
+    slPx: Number(row.sl_px),
+    tpPx: Number(row.tp_px),
+    beTriggerPx: Number(row.be_trigger_px),
+    beLocked: Boolean(row.be_locked),
+    exitPx: row.exit_px != null ? Number(row.exit_px) : null,
+    riskUsd: Number(row.risk_usd),
+    pnlUsd: Number(row.pnl_usd || 0),
+    rMultiple: Number(row.r_multiple || 0),
+    vibeTag: row.vibe_tag || "",
+    reason: row.reason || null,
+    txHash: row.tx_hash || null,
+    openedAt: Number(row.opened_at),
+    closedAt: row.closed_at != null ? Number(row.closed_at) : null,
+  };
+}
+
+function uniqueRefCode(base) {
+  let candidate = makeRefCode(base);
+  for (let i = 0; i < 8; i++) {
+    const exists = db.prepare("SELECT id FROM users WHERE ref_code = ?").get(candidate);
+    if (!exists) return candidate;
+    candidate = makeRefCode(candidate.slice(0, 4) + Math.random().toString(36).slice(2, 5));
+  }
+  return makeRefCode(Date.now().toString(36));
+}
+
+export function getUserWithSnaps(userId) {
+  const uRow = db.prepare("SELECT * FROM users WHERE id = ?").get(userId);
+  if (!uRow) return null;
+  const openRows = db
+    .prepare("SELECT * FROM snaps WHERE user_id = ? AND status = 'OPEN' ORDER BY opened_at DESC LIMIT 20")
+    .all(userId);
+  const closedRows = db
+    .prepare("SELECT * FROM snaps WHERE user_id = ? AND status = 'CLOSED' ORDER BY closed_at DESC LIMIT 100")
+    .all(userId);
+  return {
+    user: formatUserRow(uRow),
+    openSnaps: openRows.map(formatSnapRow),
+    closedSnaps: closedRows.map(formatSnapRow),
+  };
+}
+
+export function upsertSession({ walletAddress, guestId, referredBy }) {
+  const now = Date.now();
+  const cleanWallet =
+    walletAddress && /^0x[a-fA-F0-9]{40}$/.test(String(walletAddress).trim())
+      ? String(walletAddress).trim().toLowerCase()
+      : null;
+  const cleanGuest =
+    guestId && /^[a-zA-Z0-9_-]{4,64}$/.test(String(guestId).trim())
+      ? `guest:${String(guestId).trim()}`
+      : null;
+  const cleanRef =
+    referredBy && /^[a-zA-Z0-9_-]{2,20}$/.test(String(referredBy).trim())
+      ? String(referredBy).trim().toUpperCase()
+      : null;
+
+  const targetId = cleanWallet ? `wallet:${cleanWallet}` : cleanGuest || `guest:${Date.now().toString(36)}`;
+  let existing = db.prepare("SELECT * FROM users WHERE id = ?").get(targetId);
+
+  if (!existing) {
+    const refCode = uniqueRefCode(cleanWallet ? cleanWallet.slice(2, 8) : targetId);
+    const handle = makeDefaultHandle(cleanWallet, cleanGuest);
+    db.prepare(
+      `INSERT INTO users (id, wallet_address, handle, ref_code, referred_by, created_at, last_seen_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`
+    ).run(targetId, cleanWallet, handle, refCode, cleanRef !== refCode ? cleanRef : null, now, now);
+    existing = db.prepare("SELECT * FROM users WHERE id = ?").get(targetId);
+  } else {
+    db.prepare("UPDATE users SET last_seen_at = ? WHERE id = ?").run(now, targetId);
+  }
+
+  // If user connected a wallet AND had a prior guest profile, merge guest snaps + XP seamlessly!
+  if (cleanWallet && cleanGuest && cleanGuest !== targetId) {
+    const guestRow = db.prepare("SELECT * FROM users WHERE id = ?").get(cleanGuest);
+    if (guestRow) {
+      const guestSnapsCount = Number(
+        db.prepare("SELECT COUNT(*) AS cnt FROM snaps WHERE user_id = ?").get(cleanGuest)?.cnt || 0
+      );
+      if (guestSnapsCount > 0) {
+        db.prepare("UPDATE snaps SET user_id = ? WHERE user_id = ?").run(targetId, cleanGuest);
+        db.prepare(
+          `UPDATE users SET
+             xp = xp + MAX(0, ? - 120),
+             wins_count = wins_count + ?,
+             losses_count = losses_count + ?,
+             total_volume_usd = total_volume_usd + ?,
+             total_pnl_usd = total_pnl_usd + ?,
+             best_streak = MAX(best_streak, ?),
+             paper_cash = CASE WHEN ? != 1000 THEN ? ELSE paper_cash END,
+             referred_by = COALESCE(referred_by, ?)
+           WHERE id = ?`
+        ).run(
+          Number(guestRow.xp || 0),
+          Number(guestRow.wins_count || 0),
+          Number(guestRow.losses_count || 0),
+          Number(guestRow.total_volume_usd || 0),
+          Number(guestRow.total_pnl_usd || 0),
+          Number(guestRow.best_streak || 0),
+          Number(guestRow.paper_cash ?? 1000),
+          Number(guestRow.paper_cash ?? 1000),
+          guestRow.referred_by || null,
+          targetId
+        );
+      }
+      db.prepare("DELETE FROM users WHERE id = ?").run(cleanGuest);
+    }
+  }
+
+  return getUserWithSnaps(targetId);
+}
+
+export function updateUserProfile(userId, { handle }) {
+  const clean = sanitizeHandle(handle);
+  if (!clean) throw new Error("Handle must be 2–22 characters (letters, numbers, _ . -)");
+  const exists = db.prepare("SELECT id FROM users WHERE id = ?").get(userId);
+  if (!exists) throw new Error("User not found");
+  db.prepare("UPDATE users SET handle = ?, last_seen_at = ? WHERE id = ?").run(clean, Date.now(), userId);
+  return getUserWithSnaps(userId);
+}
+
+export function resetUserPaper(userId) {
+  const exists = db.prepare("SELECT id FROM users WHERE id = ?").get(userId);
+  if (!exists) throw new Error("User not found");
+  db.prepare("DELETE FROM snaps WHERE user_id = ? AND mode = 'PAPER' AND status = 'OPEN'").run(userId);
+  db.prepare("UPDATE users SET paper_cash = 1000, anti_tilt = 0, last_seen_at = ? WHERE id = ?").run(
+    Date.now(),
+    userId
+  );
+  return getUserWithSnaps(userId);
+}
+
+export function createSnap(userId, payload) {
+  const uRow = db.prepare("SELECT * FROM users WHERE id = ?").get(userId);
+  if (!uRow) throw new Error("User session not found");
+
+  const now = Date.now();
+  const id =
+    payload.id && /^[A-Za-z0-9_-]{4,40}$/.test(String(payload.id))
+      ? String(payload.id)
+      : `SP-${now.toString(36).toUpperCase()}${Math.random().toString(36).slice(2, 5).toUpperCase()}`;
+
+  const symbol = String(payload.symbol || "BTC").toUpperCase().slice(0, 12);
+  const side = payload.side === "SHORT" ? "SHORT" : "LONG";
+  const mode = payload.mode === "LIVE" ? "LIVE" : "PAPER";
+  const size = Math.max(0, Number(payload.size || 0));
+  const notionalUsd = Math.max(0, Number(payload.notionalUsd || 0));
+  const entryPx = Math.max(0, Number(payload.entryPx || 0));
+  const slPx = Math.max(0, Number(payload.slPx || 0));
+  const tpPx = Math.max(0, Number(payload.tpPx || 0));
+  const beTriggerPx = Math.max(0, Number(payload.beTriggerPx || entryPx));
+  const riskUsd = Math.max(0.25, Number(payload.riskUsd || 1));
+  const vibeTag = String(payload.vibeTag || "").slice(0, 60);
+  const txHash = payload.txHash ? String(payload.txHash).slice(0, 120) : null;
+
+  db.prepare(
+    `INSERT OR REPLACE INTO snaps (
+      id, user_id, symbol, side, mode, status, size, notional_usd,
+      entry_px, sl_px, tp_px, be_trigger_px, be_locked, risk_usd,
+      vibe_tag, tx_hash, opened_at
+    ) VALUES (?, ?, ?, ?, ?, 'OPEN', ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?)`
+  ).run(
+    id,
+    userId,
+    symbol,
+    side,
+    mode,
+    size,
+    notionalUsd,
+    entryPx,
+    slPx,
+    tpPx,
+    beTriggerPx,
+    riskUsd,
+    vibeTag,
+    txHash,
+    now
+  );
+
+  db.prepare(
+    "UPDATE users SET total_volume_usd = total_volume_usd + ?, last_seen_at = ? WHERE id = ?"
+  ).run(notionalUsd, now, userId);
+
+  return {
+    snap: formatSnapRow(db.prepare("SELECT * FROM snaps WHERE id = ?").get(id)),
+    session: getUserWithSnaps(userId),
+  };
+}
+
+export function lockSnapBe(snapId, newSlPx) {
+  const sRow = db.prepare("SELECT * FROM snaps WHERE id = ? AND status = 'OPEN'").get(snapId);
+  if (!sRow) throw new Error("Open snap not found");
+  const computedSl =
+    Number(newSlPx) > 0
+      ? Number(newSlPx)
+      : Number((sRow.side === "LONG" ? sRow.entry_px * 1.0008 : sRow.entry_px * 0.9992).toPrecision(5));
+
+  db.prepare("UPDATE snaps SET be_locked = 1, sl_px = ? WHERE id = ?").run(computedSl, snapId);
+  return {
+    snap: formatSnapRow(db.prepare("SELECT * FROM snaps WHERE id = ?").get(snapId)),
+    session: getUserWithSnaps(sRow.user_id),
+  };
+}
+
+export function closeSnap(snapId, { exitPx, reason = "MANUAL", pnlUsdOverride = null }) {
+  const sRow = db.prepare("SELECT * FROM snaps WHERE id = ?").get(snapId);
+  if (!sRow) throw new Error("Snap not found");
+  if (sRow.status === "CLOSED") {
+    return {
+      snap: formatSnapRow(sRow),
+      session: getUserWithSnaps(sRow.user_id),
+    };
+  }
+
+  const uRow = db.prepare("SELECT * FROM users WHERE id = ?").get(sRow.user_id);
+  const cleanExit = Number(exitPx) > 0 ? Number(exitPx) : Number(sRow.entry_px);
+  const pnlUsd =
+    pnlUsdOverride != null && Number.isFinite(Number(pnlUsdOverride))
+      ? Number(Number(pnlUsdOverride).toFixed(2))
+      : Number(
+          (
+            (sRow.side === "LONG" ? cleanExit - Number(sRow.entry_px) : Number(sRow.entry_px) - cleanExit) *
+            Number(sRow.size)
+          ).toFixed(2)
+        );
+  const isWin = pnlUsd > 0;
+  const rMultiple = Number((pnlUsd / Math.max(0.25, Number(sRow.risk_usd))).toFixed(2));
+  const nextStreak = isWin ? Number(uRow.streak || 0) + 1 : 0;
+  const bestStreak = Math.max(Number(uRow.best_streak || 0), nextStreak);
+  const xpGain = isWin ? Math.round(45 + Math.max(0, rMultiple * 30) + nextStreak * 10) : 10;
+  const now = Date.now();
+  const cleanReason = ["MANUAL", "TP_HIT", "SL_HIT", "BE_RATCHET"].includes(reason) ? reason : "MANUAL";
+
+  db.prepare(
+    `UPDATE snaps
+     SET status = 'CLOSED', exit_px = ?, pnl_usd = ?, r_multiple = ?, reason = ?, closed_at = ?
+     WHERE id = ?`
+  ).run(cleanExit, pnlUsd, rMultiple, cleanReason, now, snapId);
+
+  const nextCash =
+    sRow.mode === "PAPER" ? Number((Number(uRow.paper_cash ?? 1000) + pnlUsd).toFixed(2)) : Number(uRow.paper_cash ?? 1000);
+
+  db.prepare(
+    `UPDATE users SET
+       paper_cash = ?,
+       xp = xp + ?,
+       streak = ?,
+       best_streak = ?,
+       wins_count = wins_count + ?,
+       losses_count = losses_count + ?,
+       total_pnl_usd = total_pnl_usd + ?,
+       anti_tilt = ?,
+       last_seen_at = ?
+     WHERE id = ?`
+  ).run(
+    nextCash,
+    xpGain,
+    nextStreak,
+    bestStreak,
+    isWin ? 1 : 0,
+    isWin ? 0 : 1,
+    pnlUsd,
+    isWin ? 0 : 1,
+    now,
+    sRow.user_id
+  );
+
+  return {
+    snap: formatSnapRow(db.prepare("SELECT * FROM snaps WHERE id = ?").get(snapId)),
+    session: getUserWithSnaps(sRow.user_id),
+  };
+}
+
+export function getPublicSnap(snapId) {
+  const row = db
+    .prepare(
+      `SELECT s.*, u.handle, u.wallet_address, u.ref_code
+       FROM snaps s
+       JOIN users u ON u.id = s.user_id
+       WHERE s.id = ?`
+    )
+    .get(snapId);
+  return formatSnapRow(row);
+}
+
+export function getRecentGlobalSnaps(limit = 30) {
+  const rows = db
+    .prepare(
+      `SELECT s.*, u.handle, u.wallet_address, u.ref_code
+       FROM snaps s
+       JOIN users u ON u.id = s.user_id
+       ORDER BY COALESCE(s.closed_at, s.opened_at) DESC
+       LIMIT ?`
+    )
+    .all(Math.min(100, Math.max(1, Number(limit) || 30)));
+  return rows.map(formatSnapRow);
+}
+
+export function getLeaderboard(limit = 25) {
+  const rows = db
+    .prepare(
+      `SELECT u.*,
+        (SELECT COUNT(*) FROM snaps s WHERE s.user_id = u.id) AS snaps_count,
+        (SELECT COUNT(*) FROM users r WHERE r.referred_by = u.ref_code) AS ref_count
+       FROM users u
+       WHERE u.xp > 120 OR (SELECT COUNT(*) FROM snaps s WHERE s.user_id = u.id) > 0 OR u.wallet_address IS NOT NULL
+       ORDER BY u.xp DESC, u.total_pnl_usd DESC, u.last_seen_at DESC
+       LIMIT ?`
+    )
+    .all(Math.min(50, Math.max(1, Number(limit) || 25)));
+
+  const stats = db
+    .prepare(
+      `SELECT
+         (SELECT COUNT(*) FROM users) AS total_traders,
+         (SELECT COUNT(*) FROM snaps) AS total_snaps,
+         (SELECT COALESCE(SUM(notional_usd), 0) FROM snaps) AS total_volume_usd,
+         (SELECT COUNT(*) FROM snaps WHERE status = 'CLOSED' AND pnl_usd > 0) AS total_wins`
+    )
+    .get();
+
+  return {
+    platform: {
+      totalTraders: Number(stats?.total_traders || 0),
+      totalSnaps: Number(stats?.total_snaps || 0),
+      totalVolumeUsd: Number(Number(stats?.total_volume_usd || 0).toFixed(2)),
+      totalWins: Number(stats?.total_wins || 0),
+    },
+    traders: rows.map((r, i) => {
+      const closed = Number(r.wins_count || 0) + Number(r.losses_count || 0);
+      return {
+        rank: i + 1,
+        id: r.id,
+        handle: r.handle,
+        walletAddress: r.wallet_address,
+        refCode: r.ref_code,
+        xp: Number(r.xp || 0),
+        streak: Number(r.streak || 0),
+        bestStreak: Number(r.best_streak || 0),
+        winsCount: Number(r.wins_count || 0),
+        lossesCount: Number(r.losses_count || 0),
+        snapsCount: Number(r.snaps_count || 0),
+        winRatePct: closed > 0 ? Math.round((Number(r.wins_count || 0) / closed) * 100) : 0,
+        totalVolumeUsd: Number(Number(r.total_volume_usd || 0).toFixed(2)),
+        totalPnlUsd: Number(Number(r.total_pnl_usd || 0).toFixed(2)),
+        referralCount: Number(r.ref_count || 0),
+      };
+    }),
+  };
+}
