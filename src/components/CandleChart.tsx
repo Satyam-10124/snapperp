@@ -1,4 +1,15 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import {
+  createChart,
+  CandlestickSeries,
+  HistogramSeries,
+  ColorType,
+  LineStyle,
+  type IChartApi,
+  type ISeriesApi,
+  type IPriceLine,
+  type UTCTimestamp,
+} from "lightweight-charts";
 import { fetchCandles, type CandleBar } from "../lib/api";
 import { fmtPx } from "./Bits";
 
@@ -6,13 +17,23 @@ export type CandleInterval = "1m" | "5m" | "15m" | "1h";
 
 const INTERVALS: CandleInterval[] = ["1m", "5m", "15m", "1h"];
 
-function fmtTime(ts: number, interval: CandleInterval): string {
-  const d = new Date(ts);
-  if (interval === "1h") {
-    return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-  }
-  return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-}
+const TV_SYMBOL_MAP: Record<string, string> = {
+  BTC: "BINANCE:BTCUSDT.P",
+  ETH: "BINANCE:ETHUSDT.P",
+  SOL: "BINANCE:SOLUSDT.P",
+  ZEC: "BINANCE:ZECUSDT.P",
+  SUI: "BINANCE:SUIUSDT.P",
+  AAVE: "BINANCE:AAVEUSDT.P",
+  AVAX: "BINANCE:AVAXUSDT.P",
+  HYPE: "KUCOIN:HYPEUSDT",
+};
+
+const TV_INTERVAL_MAP: Record<CandleInterval, string> = {
+  "1m": "1",
+  "5m": "5",
+  "15m": "15",
+  "1h": "60",
+};
 
 export default function CandleChart({
   symbol,
@@ -36,84 +57,280 @@ export default function CandleChart({
   className?: string;
 }) {
   const [interval, setIntervalTf] = useState<CandleInterval>("5m");
-  const [candles, setCandles] = useState<CandleBar[]>([]);
+  const [engine, setEngine] = useState<"hl" | "tv">("hl");
   const [loading, setLoading] = useState(true);
-  const [hoverIdx, setHoverIdx] = useState<number | null>(null);
+  const [ohlc, setOhlc] = useState<{ o: number; h: number; l: number; c: number; pct: number } | null>(null);
 
+  const containerRef = useRef<HTMLDivElement>(null);
+  const chartRef = useRef<IChartApi | null>(null);
+  const candleSeriesRef = useRef<ISeriesApi<"Candlestick"> | null>(null);
+  const volSeriesRef = useRef<ISeriesApi<"Histogram"> | null>(null);
+  const lastBarRef = useRef<CandleBar | null>(null);
+  const priceLinesRef = useRef<IPriceLine[]>([]);
+
+  const chartHeight = compact ? 185 : 310;
+
+  // Mount official TradingView Lightweight Charts v5 instance
   useEffect(() => {
-    let alive = true;
-    setLoading(true);
-    const load = async () => {
-      const bars = await fetchCandles(symbol, interval);
-      if (alive) {
-        setCandles(bars);
-        setLoading(false);
+    if (engine !== "hl") return;
+    const el = containerRef.current;
+    if (!el) return;
+
+    const chart = createChart(el, {
+      width: el.clientWidth || 340,
+      height: chartHeight,
+      layout: {
+        background: { type: ColorType.Solid, color: "#FAF8FF" },
+        textColor: "#56507A",
+        fontFamily: "'Space Mono', monospace",
+        fontSize: compact ? 10 : 11,
+        attributionLogo: false,
+      },
+      grid: {
+        vertLines: { color: "rgba(22, 18, 43, 0.06)" },
+        horzLines: { color: "rgba(22, 18, 43, 0.07)" },
+      },
+      crosshair: {
+        vertLine: { color: "#16122B", width: 1, style: LineStyle.Dashed, labelBackgroundColor: "#16122B" },
+        horzLine: { color: "#16122B", width: 1, style: LineStyle.Dashed, labelBackgroundColor: "#FFE45C" },
+      },
+      rightPriceScale: {
+        borderColor: "rgba(22, 18, 43, 0.16)",
+        scaleMargins: { top: 0.12, bottom: 0.18 },
+      },
+      timeScale: {
+        borderColor: "rgba(22, 18, 43, 0.16)",
+        timeVisible: true,
+        secondsVisible: false,
+        rightOffset: 4,
+      },
+      handleScroll: { mouseWheel: true, pressedMouseMove: true, horzTouchDrag: true, vertTouchDrag: false },
+      handleScale: { axisPressedMouseMove: true, mouseWheel: true, pinch: true },
+    });
+
+    const candleSeries = chart.addSeries(CandlestickSeries, {
+      upColor: "#3DDC97",
+      downColor: "#FF7A7A",
+      borderUpColor: "#16122B",
+      borderDownColor: "#16122B",
+      wickUpColor: "#16122B",
+      wickDownColor: "#16122B",
+      borderVisible: true,
+      priceFormat: {
+        type: "price",
+        precision: pxDecimals,
+        minMove: 1 / 10 ** Math.max(0, pxDecimals),
+      },
+    });
+
+    const volSeries = chart.addSeries(HistogramSeries, {
+      priceFormat: { type: "volume" },
+      priceScaleId: "",
+    });
+    volSeries.priceScale().applyOptions({
+      scaleMargins: { top: 0.84, bottom: 0 },
+    });
+
+    chart.subscribeCrosshairMove((param) => {
+      if (!param.time) {
+        const last = lastBarRef.current;
+        if (last) {
+          setOhlc({
+            o: last.o,
+            h: last.h,
+            l: last.l,
+            c: last.c,
+            pct: last.o > 0 ? ((last.c - last.o) / last.o) * 100 : 0,
+          });
+        }
+        return;
       }
+      const d = param.seriesData.get(candleSeries) as
+        | { open: number; high: number; low: number; close: number }
+        | undefined;
+      if (d && typeof d.open === "number") {
+        setOhlc({
+          o: d.open,
+          h: d.high,
+          l: d.low,
+          c: d.close,
+          pct: d.open > 0 ? ((d.close - d.open) / d.open) * 100 : 0,
+        });
+      }
+    });
+
+    chartRef.current = chart;
+    candleSeriesRef.current = candleSeries;
+    volSeriesRef.current = volSeries;
+    priceLinesRef.current = [];
+
+    const ro = new ResizeObserver(() => {
+      if (el && chartRef.current) {
+        chartRef.current.applyOptions({ width: el.clientWidth });
+      }
+    });
+    ro.observe(el);
+
+    return () => {
+      ro.disconnect();
+      chart.remove();
+      chartRef.current = null;
+      candleSeriesRef.current = null;
+      volSeriesRef.current = null;
+      priceLinesRef.current = [];
     };
+  }, [engine, chartHeight, compact, pxDecimals]);
+
+  // Load real Hyperliquid L1 candles & keep synced every 10s
+  useEffect(() => {
+    if (engine !== "hl") return;
+    let alive = true;
+    let firstLoad = true;
+    setLoading(true);
+
+    const load = async () => {
+      const raw = await fetchCandles(symbol, interval);
+      if (!alive || !candleSeriesRef.current || !volSeriesRef.current) return;
+      if (!raw.length) {
+        setLoading(false);
+        return;
+      }
+
+      // Deduplicate & sort ascending by unix timestamp seconds (strictly required by TradingView Lightweight Charts)
+      const bySec = new Map<number, CandleBar>();
+      for (const b of raw) {
+        const sec = Math.floor(b.t / 1000);
+        if (sec > 0 && Number.isFinite(b.c)) bySec.set(sec, b);
+      }
+      const sortedSecs = Array.from(bySec.keys()).sort((a, b) => a - b);
+      const cData = sortedSecs.map((sec) => {
+        const b = bySec.get(sec)!;
+        return { time: sec as UTCTimestamp, open: b.o, high: b.h, low: b.l, close: b.c };
+      });
+      const vData = sortedSecs.map((sec) => {
+        const b = bySec.get(sec)!;
+        return {
+          time: sec as UTCTimestamp,
+          value: b.v,
+          color: b.c >= b.o ? "rgba(61, 220, 151, 0.35)" : "rgba(255, 122, 122, 0.35)",
+        };
+      });
+
+      candleSeriesRef.current.setData(cData);
+      volSeriesRef.current.setData(vData);
+
+      const latest = bySec.get(sortedSecs[sortedSecs.length - 1])!;
+      lastBarRef.current = latest;
+      setOhlc({
+        o: latest.o,
+        h: latest.h,
+        l: latest.l,
+        c: latest.c,
+        pct: latest.o > 0 ? ((latest.c - latest.o) / latest.o) * 100 : 0,
+      });
+
+      if (firstLoad && chartRef.current) {
+        const visibleCount = compact ? 36 : 70;
+        const from = Math.max(0, cData.length - visibleCount);
+        chartRef.current.timeScale().setVisibleLogicalRange({ from, to: cData.length + 3 });
+        firstLoad = false;
+      }
+      setLoading(false);
+    };
+
     load();
     const id = window.setInterval(load, 10_000);
     return () => {
       alive = false;
       window.clearInterval(id);
     };
-  }, [symbol, interval]);
+  }, [symbol, interval, engine, compact]);
 
-  // Update the latest candle close with live mid price for silky ticking
-  const bars = useMemo(() => {
-    if (!candles.length) return [];
-    const slice = compact ? candles.slice(-34) : candles.slice(-56);
-    if (!livePx || livePx <= 0) return slice;
-    const copy = [...slice];
-    const last = { ...copy[copy.length - 1] };
-    last.c = livePx;
-    last.h = Math.max(last.h, livePx);
-    last.l = Math.min(last.l, livePx);
-    copy[copy.length - 1] = last;
-    return copy;
-  }, [candles, livePx, compact]);
-
-  const width = compact ? 360 : 660;
-  const height = compact ? 156 : 250;
-  const padL = 8;
-  const padR = compact ? 58 : 74;
-  const padT = 12;
-  const padB = compact ? 18 : 26;
-  const chartW = width - padL - padR;
-  const chartH = height - padT - padB;
-  const volH = compact ? 18 : 28;
-
-  const { minP, maxP, maxV } = useMemo(() => {
-    if (!bars.length) return { minP: 0, maxP: 1, maxV: 1 };
-    let lo = Infinity;
-    let hi = -Infinity;
-    let mv = 0;
-    for (const b of bars) {
-      if (b.l < lo) lo = b.l;
-      if (b.h > hi) hi = b.h;
-      if (b.v > mv) mv = b.v;
+  // Real-time 2-second live price tick directly on the active TradingView candle!
+  useEffect(() => {
+    if (engine !== "hl" || !livePx || livePx <= 0) return;
+    const series = candleSeriesRef.current;
+    const last = lastBarRef.current;
+    if (!series || !last) return;
+    const updated: CandleBar = {
+      ...last,
+      c: livePx,
+      h: Math.max(last.h, livePx),
+      l: Math.min(last.l, livePx),
+    };
+    lastBarRef.current = updated;
+    try {
+      series.update({
+        time: Math.floor(updated.t / 1000) as UTCTimestamp,
+        open: updated.o,
+        high: updated.h,
+        low: updated.l,
+        close: updated.c,
+      });
+    } catch {
+      // ignore out-of-order tick during symbol transition
     }
-    // Include entry/SL/TP gently if within 3% of candle range so lines stay visible without squashing candles
-    const mid = (lo + hi) / 2 || 1;
-    for (const lvl of [entryPx, slPx, tpPx]) {
-      if (lvl && Math.abs(lvl - mid) / mid < 0.035) {
-        if (lvl < lo) lo = lvl;
-        if (lvl > hi) hi = lvl;
+  }, [livePx, engine]);
+
+  // Sync TradingView Price Lines (TP / SL / Entry) cleanly
+  useEffect(() => {
+    if (engine !== "hl") return;
+    const series = candleSeriesRef.current;
+    if (!series) return;
+
+    for (const pl of priceLinesRef.current) {
+      try {
+        series.removePriceLine(pl);
+      } catch {
+        // ignore
       }
     }
-    const pad = Math.max((hi - lo) * 0.1, mid * 0.0012);
-    return { minP: lo - pad, maxP: hi + pad, maxV: mv || 1 };
-  }, [bars, entryPx, slPx, tpPx]);
+    priceLinesRef.current = [];
 
-  const yOf = (p: number) => {
-    const ratio = (p - minP) / Math.max(1e-9, maxP - minP);
-    return padT + chartH - ratio * chartH;
-  };
+    if (tpPx && tpPx > 0) {
+      priceLinesRef.current.push(
+        series.createPriceLine({
+          price: tpPx,
+          color: "#146B4C",
+          lineWidth: 2,
+          lineStyle: LineStyle.Dashed,
+          axisLabelVisible: true,
+          title: "TP",
+        })
+      );
+    }
+    if (slPx && slPx > 0) {
+      priceLinesRef.current.push(
+        series.createPriceLine({
+          price: slPx,
+          color: "#9E3A2E",
+          lineWidth: 2,
+          lineStyle: LineStyle.Dashed,
+          axisLabelVisible: true,
+          title: "SL",
+        })
+      );
+    }
+    if (entryPx && entryPx > 0) {
+      priceLinesRef.current.push(
+        series.createPriceLine({
+          price: entryPx,
+          color: "#56507A",
+          lineWidth: 1,
+          lineStyle: LineStyle.Dotted,
+          axisLabelVisible: false,
+          title: "ENTRY",
+        })
+      );
+    }
+  }, [tpPx, slPx, entryPx, engine, symbol]);
 
-  const activeBar =
-    hoverIdx != null && bars[hoverIdx] ? bars[hoverIdx] : bars.length ? bars[bars.length - 1] : null;
-  const lastPx = livePx || activeBar?.c || 0;
-  const firstOpen = bars[0]?.o || lastPx || 1;
-  const spanPct = ((lastPx - firstOpen) / firstOpen) * 100;
+  const tvSym = TV_SYMBOL_MAP[symbol] || "BINANCE:BTCUSDT.P";
+  const tvEmbedUrl = `https://s.tradingview.com/widgetembed/?symbol=${encodeURIComponent(
+    tvSym
+  )}&interval=${TV_INTERVAL_MAP[interval]}&theme=light&style=1&timezone=Etc%2FUTC&hide_side_toolbar=1&allow_symbol_change=0&save_image=0`;
+
+  const displayPx = livePx || ohlc?.c || 0;
 
   return (
     <div
@@ -121,23 +338,11 @@ export default function CandleChart({
         compact ? "p-2.5" : "p-3.5 sticker"
       } ${className}`}
     >
-      {/* Top Bar: Coin + OHLC + Timeframes */}
+      {/* Chart Header: Coin + Live Price + Timeframes + HL/TV Pro Toggle */}
       <div className="flex items-center justify-between gap-2 flex-wrap mb-1.5">
-        <div className="flex items-center gap-2 min-w-0">
-          <span className="font-display font-bold text-sm leading-none">
-            {symbol}-PERP
-          </span>
-          <span className="font-mono text-xs font-bold text-ink">
-            {fmtPx(lastPx, pxDecimals)}
-          </span>
-          <span
-            className={`text-[11px] font-extrabold px-1.5 py-0.5 rounded-full border border-ink/20 ${
-              spanPct >= 0 ? "bg-long-tint text-long-ink" : "bg-short-tint text-short-ink"
-            }`}
-          >
-            {spanPct >= 0 ? "+" : ""}
-            {spanPct.toFixed(2)}%
-          </span>
+        <div className="flex items-center gap-1.5 min-w-0">
+          <span className="font-display font-bold text-sm leading-none">{symbol}-PERP</span>
+          <span className="font-mono text-xs font-bold text-ink">{fmtPx(displayPx, pxDecimals)}</span>
           {side && !compact && (
             <span
               className={`text-[10.5px] font-extrabold px-2 py-0.5 rounded-full border border-ink ${
@@ -149,284 +354,75 @@ export default function CandleChart({
           )}
         </div>
 
-        <div className="flex items-center gap-1 bg-ground p-0.5 rounded-full border border-ink/30">
-          {INTERVALS.map((tf) => (
+        <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-0.5 bg-ground p-0.5 rounded-full border border-ink/30">
+            {INTERVALS.map((tf) => (
+              <button
+                key={tf}
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setIntervalTf(tf);
+                }}
+                className={`px-2 py-0.5 rounded-full text-[10.5px] font-extrabold transition-colors ${
+                  tf === interval ? "bg-lemon text-ink border border-ink" : "text-muted hover:text-ink"
+                }`}
+              >
+                {tf}
+              </button>
+            ))}
+          </div>
+
+          {!compact && (
             <button
-              key={tf}
               type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                setIntervalTf(tf);
-              }}
-              className={`px-2 py-0.5 rounded-full text-[10.5px] font-extrabold transition-colors ${
-                tf === interval ? "bg-lemon text-ink border border-ink" : "text-muted hover:text-ink"
+              onClick={() => setEngine((e) => (e === "hl" ? "tv" : "hl"))}
+              title="Switch between Hyperliquid-exact TradingView Lightweight Chart and TradingView Pro Embed"
+              className={`px-2.5 py-1 rounded-full text-[10.5px] font-black border border-ink press ${
+                engine === "tv" ? "bg-aqua text-ink" : "bg-white text-muted"
               }`}
             >
-              {tf}
+              {engine === "hl" ? "TV Exact" : "TV Pro"}
             </button>
-          ))}
+          )}
         </div>
       </div>
 
-      {/* Interactive OHLC Readout (full mode or while hovering) */}
-      {activeBar && (!compact || hoverIdx != null) && (
-        <div className="flex items-center gap-2.5 text-[10.5px] font-mono text-muted mb-1 overflow-x-auto no-scrollbar">
-          <span>{fmtTime(activeBar.t, interval)}</span>
-          <span>O {fmtPx(activeBar.o, pxDecimals)}</span>
-          <span className="text-long-ink">H {fmtPx(activeBar.h, pxDecimals)}</span>
-          <span className="text-short-ink">L {fmtPx(activeBar.l, pxDecimals)}</span>
-          <span className="text-ink font-bold">C {fmtPx(activeBar.c, pxDecimals)}</span>
+      {/* Live OHLCV Crosshair Readout */}
+      {engine === "hl" && ohlc && !compact && (
+        <div className="flex items-center gap-3 text-[10.5px] font-mono text-muted mb-1.5 overflow-x-auto no-scrollbar">
+          <span className="text-[10px] font-sans font-extrabold px-1.5 py-0.5 rounded bg-ground text-ink">
+            TradingView · Hyperliquid L1 Feed
+          </span>
+          <span>O {fmtPx(ohlc.o, pxDecimals)}</span>
+          <span className="text-long-ink">H {fmtPx(ohlc.h, pxDecimals)}</span>
+          <span className="text-short-ink">L {fmtPx(ohlc.l, pxDecimals)}</span>
+          <span className="text-ink font-bold">C {fmtPx(ohlc.c, pxDecimals)}</span>
         </div>
       )}
 
-      {/* SVG Candle Canvas */}
-      <div
-        className="relative w-full bg-ground/70 rounded-[14px] border border-ink/15 overflow-hidden select-none"
-        onMouseLeave={() => setHoverIdx(null)}
-      >
-        {loading && bars.length === 0 ? (
-          <div
-            className="flex items-center justify-center text-xs font-extrabold text-muted"
-            style={{ height: compact ? 140 : 220 }}
-          >
-            Loading {symbol} candles…
-          </div>
+      {/* Chart Body */}
+      <div className="relative w-full rounded-[14px] border border-ink/15 overflow-hidden bg-[#FAF8FF]">
+        {engine === "hl" ? (
+          <>
+            <div ref={containerRef} style={{ width: "100%", height: chartHeight }} />
+            {loading && (
+              <div className="absolute inset-0 bg-[#FAF8FF]/80 flex items-center justify-center text-xs font-extrabold text-muted pointer-events-none">
+                Loading live Hyperliquid candles…
+              </div>
+            )}
+          </>
         ) : (
-          <svg
-            viewBox={`0 0 ${width} ${height}`}
-            className="w-full h-auto block"
-            onMouseMove={(e) => {
-              if (!bars.length) return;
-              const rect = e.currentTarget.getBoundingClientRect();
-              const relX = ((e.clientX - rect.left) / rect.width) * width - padL;
-              const idx = Math.max(0, Math.min(bars.length - 1, Math.floor((relX / chartW) * bars.length)));
-              setHoverIdx(idx);
-            }}
-          >
-            {/* Subtle horizontal grid */}
-            {[0.2, 0.5, 0.8].map((f) => {
-              const p = minP + (maxP - minP) * (1 - f);
-              const y = padT + chartH * f;
-              return (
-                <g key={f}>
-                  <line
-                    x1={padL}
-                    y1={y}
-                    x2={padL + chartW}
-                    y2={y}
-                    stroke="#16122B"
-                    strokeOpacity="0.09"
-                    strokeDasharray="3 4"
-                  />
-                  <text
-                    x={padL + chartW + 5}
-                    y={y + 3.5}
-                    fill="#56507A"
-                    fontSize={compact ? "8.5" : "10"}
-                    fontFamily="Space Mono, monospace"
-                    fontWeight="700"
-                  >
-                    {p >= 1000 ? p.toFixed(0) : p.toFixed(Math.min(pxDecimals, 3))}
-                  </text>
-                </g>
-              );
-            })}
-
-            {/* TP / SL / Entry Overlay Lines */}
-            {tpPx && tpPx >= minP && tpPx <= maxP && (
-              <g>
-                <line
-                  x1={padL}
-                  y1={yOf(tpPx)}
-                  x2={padL + chartW}
-                  y2={yOf(tpPx)}
-                  stroke="#146B4C"
-                  strokeWidth="1.6"
-                  strokeDasharray="5 4"
-                />
-                <rect
-                  x={padL + chartW + 2}
-                  y={yOf(tpPx) - 8}
-                  width={padR - 4}
-                  height="16"
-                  rx="6"
-                  fill="#C3F8E2"
-                  stroke="#16122B"
-                  strokeWidth="1.2"
-                />
-                <text
-                  x={padL + chartW + 6}
-                  y={yOf(tpPx) + 3}
-                  fill="#146B4C"
-                  fontSize={compact ? "8" : "9"}
-                  fontFamily="Space Mono, monospace"
-                  fontWeight="700"
-                >
-                  TP
-                </text>
-              </g>
-            )}
-
-            {slPx && slPx >= minP && slPx <= maxP && (
-              <g>
-                <line
-                  x1={padL}
-                  y1={yOf(slPx)}
-                  x2={padL + chartW}
-                  y2={yOf(slPx)}
-                  stroke="#9E3A2E"
-                  strokeWidth="1.6"
-                  strokeDasharray="5 4"
-                />
-                <rect
-                  x={padL + chartW + 2}
-                  y={yOf(slPx) - 8}
-                  width={padR - 4}
-                  height="16"
-                  rx="6"
-                  fill="#FFD6D6"
-                  stroke="#16122B"
-                  strokeWidth="1.2"
-                />
-                <text
-                  x={padL + chartW + 6}
-                  y={yOf(slPx) + 3}
-                  fill="#9E3A2E"
-                  fontSize={compact ? "8" : "9"}
-                  fontFamily="Space Mono, monospace"
-                  fontWeight="700"
-                >
-                  SL
-                </text>
-              </g>
-            )}
-
-            {/* Volume Mini-Bars + Neo-Cute Candles */}
-            {bars.map((b, i) => {
-              const step = chartW / Math.max(1, bars.length);
-              const cx = padL + i * step + step / 2;
-              const bodyW = Math.max(2.5, Math.min(compact ? 7 : 9, step * 0.66));
-              const bull = b.c >= b.o;
-              const yH = yOf(b.h);
-              const yL = yOf(b.l);
-              const yO = yOf(b.o);
-              const yC = yOf(b.c);
-              const bodyY = Math.min(yO, yC);
-              const bodyH = Math.max(1.8, Math.abs(yC - yO));
-              const vBarH = (b.v / maxV) * volH;
-              const hovered = hoverIdx === i;
-
-              return (
-                <g key={b.t}>
-                  {/* Subtle volume bar */}
-                  <rect
-                    x={cx - bodyW / 2}
-                    y={padT + chartH - vBarH}
-                    width={bodyW}
-                    height={vBarH}
-                    rx="1.5"
-                    fill={bull ? "#3DDC97" : "#FF7A7A"}
-                    opacity={hovered ? 0.42 : 0.2}
-                  />
-                  {/* Wick */}
-                  <line
-                    x1={cx}
-                    y1={yH}
-                    x2={cx}
-                    y2={yL}
-                    stroke="#16122B"
-                    strokeWidth={hovered ? "1.8" : "1.2"}
-                    strokeLinecap="round"
-                  />
-                  {/* Candle Body */}
-                  <rect
-                    x={cx - bodyW / 2}
-                    y={bodyY}
-                    width={bodyW}
-                    height={bodyH}
-                    rx="2"
-                    fill={bull ? "#3DDC97" : "#FF7A7A"}
-                    stroke="#16122B"
-                    strokeWidth={hovered ? "1.6" : "1.1"}
-                  />
-                </g>
-              );
-            })}
-
-            {/* Live Price Tag Line */}
-            {lastPx >= minP && lastPx <= maxP && (
-              <g>
-                <line
-                  x1={padL}
-                  y1={yOf(lastPx)}
-                  x2={padL + chartW}
-                  y2={yOf(lastPx)}
-                  stroke="#16122B"
-                  strokeWidth="1.2"
-                  strokeDasharray="2 3"
-                  opacity="0.7"
-                />
-                <rect
-                  x={padL + chartW + 2}
-                  y={yOf(lastPx) - 9}
-                  width={padR - 4}
-                  height="18"
-                  rx="6"
-                  fill="#FFE45C"
-                  stroke="#16122B"
-                  strokeWidth="1.4"
-                />
-                <text
-                  x={padL + chartW + 6}
-                  y={yOf(lastPx) + 3.5}
-                  fill="#16122B"
-                  fontSize={compact ? "8" : "9.5"}
-                  fontFamily="Space Mono, monospace"
-                  fontWeight="700"
-                >
-                  {lastPx >= 1000 ? lastPx.toFixed(0) : lastPx.toFixed(Math.min(pxDecimals, 2))}
-                </text>
-              </g>
-            )}
-
-            {/* Hover vertical guide */}
-            {hoverIdx != null && bars[hoverIdx] && (
-              <line
-                x1={padL + hoverIdx * (chartW / bars.length) + chartW / bars.length / 2}
-                y1={padT}
-                x2={padL + hoverIdx * (chartW / bars.length) + chartW / bars.length / 2}
-                y2={padT + chartH}
-                stroke="#16122B"
-                strokeWidth="1"
-                strokeDasharray="3 3"
-                opacity="0.45"
-              />
-            )}
-
-            {/* X-axis timestamps */}
-            {[0, Math.floor(bars.length / 2), bars.length - 1].map((idx) => {
-              const b = bars[idx];
-              if (!b) return null;
-              const x = padL + idx * (chartW / Math.max(1, bars.length)) + 6;
-              return (
-                <text
-                  key={idx}
-                  x={Math.min(padL + chartW - 28, x)}
-                  y={height - 4}
-                  fill="#56507A"
-                  fontSize={compact ? "8" : "9.5"}
-                  fontFamily="Space Mono, monospace"
-                  fontWeight="700"
-                >
-                  {fmtTime(b.t, interval)}
-                </text>
-              );
-            })}
-          </svg>
+          <iframe
+            title={`TradingView ${symbol}`}
+            src={tvEmbedUrl}
+            style={{ width: "100%", height: chartHeight, border: 0 }}
+            loading="lazy"
+          />
         )}
       </div>
 
-      {/* Compact legend row for SL / TP prices */}
+      {/* SL / Entry / TP Summary Footer */}
       {(slPx || tpPx) && (
         <div className="flex items-center justify-between gap-2 text-[10.5px] font-extrabold mt-1.5 px-0.5">
           {slPx && <span className="text-short-ink">Stop {fmtPx(slPx, pxDecimals)}</span>}

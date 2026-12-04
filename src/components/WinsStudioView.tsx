@@ -4,7 +4,7 @@ import { toast } from "sonner";
 import { Copy, Download, ArrowLeft } from "lucide-react";
 import type { DbSnapRecord, DbUserProfile } from "../lib/api";
 import Teddy from "./Teddy";
-import { Flame, fmtPx } from "./Bits";
+import { Flame, fmtPx, fmtPnl } from "./Bits";
 
 const APP_ORIGIN =
   (import.meta.env.VITE_APP_URL as string | undefined) ||
@@ -26,6 +26,7 @@ export default function WinsStudioView({
   onFindWall: () => void;
 }) {
   const [selectedId, setSelectedId] = useState<string | null>(selectedReceiptId);
+  const [modeFilter, setModeFilter] = useState<"ALL" | "LIVE" | "PAPER">("ALL");
   const [busy, setBusy] = useState(false);
   const cardRef = useRef<HTMLDivElement>(null);
 
@@ -33,12 +34,20 @@ export default function WinsStudioView({
     if (selectedReceiptId) setSelectedId(selectedReceiptId);
   }, [selectedReceiptId]);
 
-  const wins = closedTrades.filter((t) => t.pnlUsd > 0);
-  const totalNet = closedTrades.reduce((a, t) => a + t.pnlUsd, 0);
-  const winRate = closedTrades.length ? Math.round((wins.length / closedTrades.length) * 100) : 0;
+  const scopedTrades = closedTrades.filter((t) =>
+    modeFilter === "ALL" ? true : t.mode === modeFilter
+  );
+  const wins = scopedTrades.filter((t) => t.pnlUsd > 0);
+  const totalNet = scopedTrades.reduce((a, t) => a + t.pnlUsd, 0);
+  const winRate = scopedTrades.length ? Math.round((wins.length / scopedTrades.length) * 100) : 0;
 
   const activeTrade =
-    sharedSnap || closedTrades.find((t) => t.id === selectedId) || wins[0] || closedTrades[0] || null;
+    sharedSnap ||
+    scopedTrades.find((t) => t.id === selectedId) ||
+    closedTrades.find((t) => t.id === selectedId) ||
+    scopedTrades[0] ||
+    closedTrades[0] ||
+    null;
 
   const refCode = sharedSnap?.refCode || user?.refCode || "SNAPPERP";
   const handle = sharedSnap?.handle || user?.handle || "SnapPerp Trader";
@@ -52,7 +61,7 @@ export default function WinsStudioView({
         </div>
         <div className="font-display font-bold text-2xl">No receipts yet</div>
         <p className="text-muted font-bold text-sm m-0 max-w-[270px]">
-          Close your first green scalp to mint a shareable DB-backed receipt &amp; flex on X!
+          Close your first scalp to mint a shareable DB-backed receipt with exact Hyperliquid fills!
         </p>
         <button
           onClick={onFindWall}
@@ -64,8 +73,11 @@ export default function WinsStudioView({
     );
   }
 
-  const isWin = activeTrade.pnlUsd >= 0;
-  const pnlText = `${isWin ? "+" : "-"}$${Math.abs(activeTrade.pnlUsd).toFixed(2)}`;
+  const hasFees = (activeTrade.feeUsd || 0) > 0;
+  const grossPnl = activeTrade.grossPnlUsd ?? activeTrade.pnlUsd;
+  const headlinePnl = activeTrade.mode === "LIVE" && hasFees ? grossPnl : activeTrade.pnlUsd;
+  const isWin = headlinePnl >= 0;
+  const pnlText = fmtPnl(headlinePnl);
   const shareUrl = `${APP_ORIGIN}/?snap=${encodeURIComponent(activeTrade.id)}&ref=${encodeURIComponent(refCode)}`;
   const shareCopy = `${activeTrade.symbol} 3-DEX wall scalp · ${pnlText} (${activeTrade.rMultiple >= 0 ? "+" : ""}${activeTrade.rMultiple.toFixed(2)}R) on SnapPerp 🧸⚡`;
 
@@ -106,7 +118,7 @@ export default function WinsStudioView({
   const openUrl = (u: string) => window.open(u, "_blank", "noopener,noreferrer");
 
   return (
-    <div className="min-h-full bg-ink rounded-none lg:rounded-[30px] lg:border-[2.5px] lg:border-ink px-4 sm:px-5 pt-4 pb-28 lg:pb-6 flex flex-col gap-4 text-white">
+    <div className="min-h-full bg-ink rounded-none lg:rounded-[30px] lg:border-[2.5px] lg:border-ink px-4 sm:px-5 pt-4 pb-28 lg:pb-6 flex flex-col gap-3.5 text-white">
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-2">
           {sharedSnap && (
@@ -119,26 +131,45 @@ export default function WinsStudioView({
             </button>
           )}
           <div className="font-display font-bold text-[19px] text-lemon">
-            {sharedSnap ? `${handle}'s Snap` : "Your win receipt"}
+            {sharedSnap ? `${handle}'s Snap` : "Your receipts"}
           </div>
         </div>
         {!sharedSnap && (
           <div className="flex items-center gap-1.5 text-[11px] font-extrabold">
-            <span className="px-2.5 py-1 rounded-full bg-white/10 text-aqua border border-aqua/40">
+            <span className="px-2 py-0.5 rounded-full bg-white/10 text-aqua border border-aqua/40">
               {winRate}% WR
             </span>
             <span
-              className={`px-2.5 py-1 rounded-full border ${
+              className={`px-2 py-0.5 rounded-full border ${
                 totalNet >= 0
                   ? "bg-long/20 text-long border-long/50"
                   : "bg-short/20 text-short border-short/50"
               }`}
             >
-              {totalNet >= 0 ? "+" : "-"}${Math.abs(totalNet).toFixed(2)}
+              {fmtPnl(totalNet)}
             </span>
           </div>
         )}
       </div>
+
+      {/* Separate Live L1 vs Practice filter so real PnL never mixes with play money */}
+      {!sharedSnap && (
+        <div className="flex gap-1.5">
+          {(["ALL", "LIVE", "PAPER"] as const).map((m) => (
+            <button
+              key={m}
+              onClick={() => setModeFilter(m)}
+              className={`px-3 py-1 rounded-full text-[11px] font-extrabold border ${
+                modeFilter === m
+                  ? "bg-lemon text-ink border-black"
+                  : "bg-white/10 text-white/80 border-white/20"
+              }`}
+            >
+              {m === "ALL" ? "All" : m === "LIVE" ? "⚡ Live L1" : "🎮 Practice"}
+            </button>
+          ))}
+        </div>
+      )}
 
       {/* Shareable Sticker Receipt Card */}
       <div
@@ -146,18 +177,23 @@ export default function WinsStudioView({
         className="bg-ground text-ink rounded-[30px] border-[2.5px] border-black p-5 flex flex-col items-center gap-2.5"
         style={{ boxShadow: "6px 6px 0 #97FCE4" }}
       >
-        <Teddy size={108} mood={isWin ? (activeTrade.rMultiple >= 1.5 ? "rich" : "happy") : "sad"} />
+        <Teddy size={102} mood={isWin ? (activeTrade.rMultiple >= 1.5 ? "rich" : "happy") : "sad"} />
         <div className="text-[12.5px] font-extrabold text-muted text-center">
           {handle} · {activeTrade.symbol} {activeTrade.side.toLowerCase()} ·{" "}
           {activeTrade.mode === "LIVE" ? "Hyperliquid L1" : "Practice"}
         </div>
         <div
-          className={`font-display font-bold text-[50px] leading-none ${
+          className={`font-display font-bold text-[48px] leading-none ${
             isWin ? "text-long-ink" : "text-short-ink"
           }`}
         >
           {pnlText}
         </div>
+        {hasFees && (
+          <div className="text-[11px] font-mono font-bold text-muted">
+            Net {fmtPnl(activeTrade.pnlUsd)} after ${activeTrade.feeUsd!.toFixed(3)} L1 fees
+          </div>
+        )}
         <div className="flex items-center gap-2">
           <div className="chip bg-white sticker-sm">
             <Flame /> {streak} streak
@@ -168,13 +204,13 @@ export default function WinsStudioView({
           </div>
         </div>
 
-        <div className="w-full border-t-2 border-dashed border-[#BDB3E6] my-1.5" />
+        <div className="w-full border-t-2 border-dashed border-[#BDB3E6] my-1" />
 
         <div className="w-full grid grid-cols-2 gap-2">
           {[
-            ["Entry", fmtPx(activeTrade.entryPx)],
-            ["Exit", fmtPx(activeTrade.exitPx || activeTrade.entryPx)],
-            ["Setup", activeTrade.vibeTag || "3-DEX Wall"],
+            ["Entry Fill", fmtPx(activeTrade.entryPx)],
+            ["Exit Fill", fmtPx(activeTrade.exitPx || activeTrade.entryPx)],
+            ["Size", `${activeTrade.size} ${activeTrade.symbol}`],
             ["Outcome", (activeTrade.reason || activeTrade.status).replace("_", " ")],
           ].map(([k, v]) => (
             <div key={k} className="bg-white rounded-[14px] px-3 py-2 border border-ink/15">
@@ -184,7 +220,7 @@ export default function WinsStudioView({
           ))}
         </div>
 
-        <div className="w-full flex justify-between items-center mt-1.5">
+        <div className="w-full flex justify-between items-center mt-1">
           <div>
             <div className="font-display font-bold text-base leading-none">SnapPerp</div>
             <div className="text-[10px] font-extrabold text-muted font-mono">
@@ -197,10 +233,6 @@ export default function WinsStudioView({
         </div>
       </div>
 
-      <p className="text-xs font-bold text-[#C9C2E8] text-center m-0">
-        Every snap has a live DB permalink — share on X so friends verify your scalp &amp; join via your code!
-      </p>
-
       {/* Viral Share Buttons */}
       <div className="grid grid-cols-3 gap-2">
         <button
@@ -209,7 +241,7 @@ export default function WinsStudioView({
               `https://x.com/intent/post?text=${encodeURIComponent(shareCopy)}&url=${encodeURIComponent(shareUrl)}`
             )
           }
-          className="h-[48px] rounded-[18px] bg-lemon text-ink border-[2.5px] border-black font-extrabold text-sm press"
+          className="h-[46px] rounded-[18px] bg-lemon text-ink border-[2.5px] border-black font-extrabold text-sm press"
           style={{ boxShadow: "3px 3px 0 #97FCE4" }}
         >
           Post on X
@@ -220,7 +252,7 @@ export default function WinsStudioView({
               `https://t.me/share/url?url=${encodeURIComponent(shareUrl)}&text=${encodeURIComponent(shareCopy)}`
             )
           }
-          className="h-[48px] rounded-[18px] bg-aqua text-ink border-[2.5px] border-black font-extrabold text-sm press"
+          className="h-[46px] rounded-[18px] bg-aqua text-ink border-[2.5px] border-black font-extrabold text-sm press"
           style={{ boxShadow: "3px 3px 0 #FFE45C" }}
         >
           Telegram
@@ -231,7 +263,7 @@ export default function WinsStudioView({
               `https://farcaster.xyz/~/compose?text=${encodeURIComponent(shareCopy)}&embeds[]=${encodeURIComponent(shareUrl)}`
             )
           }
-          className="h-[48px] rounded-[18px] bg-lilac text-ink border-[2.5px] border-black font-extrabold text-sm press"
+          className="h-[46px] rounded-[18px] bg-lilac text-ink border-[2.5px] border-black font-extrabold text-sm press"
           style={{ boxShadow: "3px 3px 0 #97FCE4" }}
         >
           Farcaster
@@ -242,26 +274,27 @@ export default function WinsStudioView({
         <button
           onClick={saveOrSharePng}
           disabled={busy}
-          className="flex-1 h-[48px] rounded-[18px] border-2 border-lemon text-lemon bg-transparent font-display font-bold text-sm inline-flex items-center justify-center gap-2 hover:bg-lemon/10"
+          className="flex-1 h-[46px] rounded-[18px] border-2 border-lemon text-lemon bg-transparent font-display font-bold text-sm inline-flex items-center justify-center gap-2 hover:bg-lemon/10"
         >
           <Download className="w-4 h-4" />
           {busy ? "Drawing…" : "Save / Share PNG"}
         </button>
         <button
           onClick={copyLink}
-          className="h-[48px] px-4 rounded-[18px] border-2 border-aqua text-aqua bg-transparent font-extrabold text-xs inline-flex items-center justify-center gap-1.5 hover:bg-aqua/10"
+          className="h-[46px] px-4 rounded-[18px] border-2 border-aqua text-aqua bg-transparent font-extrabold text-xs inline-flex items-center justify-center gap-1.5 hover:bg-aqua/10"
         >
           <Copy className="w-4 h-4" /> Permalink
         </button>
       </div>
 
-      {!sharedSnap && closedTrades.length > 1 && (
-        <div className="pt-1">
+      {!sharedSnap && scopedTrades.length > 1 && (
+        <div className="pt-0.5">
           <div className="text-xs font-extrabold text-[#C9C2E8] mb-2">Pick another receipt</div>
           <div className="flex gap-2 overflow-x-auto no-scrollbar pb-1">
-            {closedTrades.slice(0, 12).map((t) => {
+            {scopedTrades.slice(0, 12).map((t) => {
               const selected = t.id === activeTrade.id;
-              const green = t.pnlUsd >= 0;
+              const pVal = t.mode === "LIVE" && (t.feeUsd || 0) > 0 ? (t.grossPnlUsd ?? t.pnlUsd) : t.pnlUsd;
+              const green = pVal >= 0;
               return (
                 <button
                   key={t.id}
@@ -274,7 +307,7 @@ export default function WinsStudioView({
                 >
                   <span>{t.symbol}</span>
                   <span className={selected ? "text-ink" : green ? "text-long" : "text-short"}>
-                    {green ? "+" : "-"}${Math.abs(t.pnlUsd).toFixed(2)}
+                    {fmtPnl(pVal)}
                   </span>
                 </button>
               );

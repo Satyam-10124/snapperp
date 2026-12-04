@@ -117,9 +117,9 @@ async function fetchCandles(coin, interval) {
   const cached = candleCache.get(key);
   if (cached && Date.now() - cached.at < 8_000) return cached.data;
 
-  const bars = 64;
+  const bars = 150;
   const endTime = Date.now();
-  const startTime = endTime - INTERVAL_MS[cleanInt] * (bars + 4);
+  const startTime = endTime - INTERVAL_MS[cleanInt] * (bars + 6);
 
   const hlRes = await fetch("https://api.hyperliquid.xyz/info", {
     method: "POST",
@@ -383,8 +383,11 @@ const server = http.createServer(async (req, res) => {
           200,
           closeSnap(snapId, {
             exitPx: body.exitPx,
+            entryPxOverride: body.entryPxOverride ?? null,
             reason: body.reason || "MANUAL",
             pnlUsdOverride: body.pnlUsdOverride ?? null,
+            grossPnlUsd: body.grossPnlUsd ?? null,
+            feeUsd: body.feeUsd ?? 0,
           })
         );
       }

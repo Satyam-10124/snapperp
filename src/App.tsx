@@ -32,11 +32,15 @@ import {
   DEFAULT_REFERRAL_CODE,
   enableOneTapTrading,
   executeRealHlScalp,
+  fetchFastHlMids,
   fetchRealHlAccount,
+  fetchRealHlFills,
+  fetchRealTradeSettlement,
   ratchetRealStopToBreakeven,
   transferSpotToPerp,
   withdrawUsdcFromHyperliquid,
   type LiveHlAccountState,
+  type LiveHlFill,
   type LiveHlPosition,
 } from "./lib/hyperliquid";
 import {
@@ -58,7 +62,7 @@ import {
 import { playSfx } from "./lib/sfx";
 import Teddy, { type TeddyMood } from "./components/Teddy";
 import BottomNav, { type AppTab } from "./components/BottomNav";
-import { Drop, StreakPill, shortAddr } from "./components/Bits";
+import { Drop, StreakPill, shortAddr, fmtPnl } from "./components/Bits";
 import SwipeCardDeck from "./components/SwipeCardDeck";
 import LiveGuardView from "./components/LiveGuardView";
 import WinsStudioView from "./components/WinsStudioView";
@@ -101,6 +105,7 @@ export function App() {
   const [discoveredWallets, setDiscoveredWallets] = useState<DiscoveredWallet[]>([]);
   const [connectModalOpen, setConnectModalOpen] = useState<boolean>(false);
   const [hlAccount, setHlAccount] = useState<LiveHlAccountState | null>(null);
+  const [hlFills, setHlFills] = useState<LiveHlFill[]>([]);
   const [chainBalances, setChainBalances] = useState<UserChainBalances | null>(null);
 
   const [busySnap, setBusySnap] = useState<boolean>(false);
@@ -138,13 +143,48 @@ export function App() {
   const refreshAccountAndChains = useCallback(async (addr: Address) => {
     const idxMap: Record<string, number> = {};
     for (const m of marketsRef.current) idxMap[m.symbol] = m.hlAssetIndex;
-    const [hl, chains] = await Promise.all([
+    const [hl, chains, fills] = await Promise.all([
       fetchRealHlAccount(addr, midsRef.current, idxMap).catch(() => null),
       fetchUserChainBalances(addr).catch(() => null),
+      fetchRealHlFills(addr, 40).catch(() => []),
     ]);
-    if (hl) setHlAccount(hl);
+    if (hl) {
+      setHlAccount(hl);
+      // Auto-reconcile any LIVE open snaps in SQLite DB that closed on-chain (TP hit, SL hit, or closed on HL UI!)
+      const activeCoins = new Set(hl.positions.map((p) => p.coin));
+      for (const s of openSnapsRef.current) {
+        if (s.mode !== "LIVE" || s.status !== "OPEN") continue;
+        if (activeCoins.has(s.symbol)) continue;
+        // Wait at least 8 seconds after open before assuming L1 closed it
+        if (Date.now() - s.openedAt < 8_000) continue;
+        if (autoClosingIdsRef.current.has(s.id)) continue;
+        autoClosingIdsRef.current.add(s.id);
+        fetchRealTradeSettlement(addr, s.symbol, s.openedAt, s.entryPx, midsRef.current[s.symbol] || s.entryPx)
+          .then((settle) =>
+            closeDbSnap(s.id, settle.exitPx, settle.grossPnlUsd > 0 ? "TP_HIT" : "SL_HIT", {
+              entryPxOverride: settle.entryPx,
+              grossPnlUsd: settle.grossPnlUsd,
+              feeUsd: settle.feeUsd,
+              pnlUsdOverride: settle.netPnlUsd,
+            })
+          )
+          .then((r) => {
+            if (r) {
+              applySession(r.session);
+              refreshGlobalTables();
+              if ((r.snap.grossPnlUsd ?? r.snap.pnlUsd) > 0) {
+                playSfx("win", sfxOn);
+                confetti({ particleCount: 90, spread: 80, origin: { y: 0.7 }, colors: CONFETTI_COLORS });
+                toast.success(`${s.symbol} L1 closed ${fmtPnl(r.snap.grossPnlUsd ?? r.snap.pnlUsd)}!`);
+              }
+            }
+          })
+          .finally(() => autoClosingIdsRef.current.delete(s.id));
+      }
+    }
     if (chains) setChainBalances(chains);
-  }, []);
+    setHlFills(fills);
+  }, [applySession, refreshGlobalTables, sfxOn]);
 
   // Boot: Telegram expand, EIP-6963 discovery, silent wallet session restore (stays connected on refresh!), & DB sync
   useEffect(() => {
@@ -331,6 +371,17 @@ export function App() {
     const id = window.setInterval(refreshWalls, 6000);
     return () => window.clearInterval(id);
   }, [refreshWalls]);
+
+  // Fast 2-second real-time Hyperliquid price feed so TradingView candles & Live uPnL tick continuously!
+  useEffect(() => {
+    const id = window.setInterval(async () => {
+      const fast = await fetchFastHlMids();
+      if (!fast) return;
+      midsRef.current = { ...midsRef.current, ...fast };
+      setMids((prev) => ({ ...prev, ...fast }));
+    }, 2000);
+    return () => window.clearInterval(id);
+  }, []);
 
   useEffect(() => {
     const id = window.setInterval(refreshGlobalTables, 20_000);
@@ -594,32 +645,33 @@ export function App() {
           setTab("wallet");
           return;
         }
-        const txStatus = await executeRealHlScalp(
+        const fillRes = await executeRealHlScalp(
           walletClient,
           walletAddress,
           plan,
           Boolean(hlAccount?.builderApproved)
         );
         if (activeUser) {
+          const actualNotional = Number((fillRes.filledSz * fillRes.avgPx).toFixed(2));
           const res = await createDbSnap(activeUser.id, {
             symbol: plan.market.symbol,
             side: plan.market.side,
             mode: "LIVE",
-            size: plan.size,
-            notionalUsd: plan.notionalUsd,
-            entryPx: plan.entryPx,
+            size: fillRes.filledSz,
+            notionalUsd: actualNotional || plan.notionalUsd,
+            entryPx: fillRes.avgPx,
             slPx: plan.slPx,
             tpPx: plan.tpPx,
             beTriggerPx: plan.beTriggerPx,
             riskUsd: plan.riskUsd,
             vibeTag: plan.market.vibeTag,
-            txHash: txStatus.slice(0, 100),
+            txHash: fillRes.statusText.slice(0, 100),
           });
           if (res) applySession(res.session);
         }
         playSfx("snap", sfxOn);
         confetti({ particleCount: 85, spread: 80, origin: { y: 0.75 }, colors: CONFETTI_COLORS });
-        toast.success(`LIVE ${plan.market.side} ${plan.market.symbol} bracket fired on Hyperliquid L1!`);
+        toast.success(`LIVE ${plan.market.side} ${plan.market.symbol} filled @ $${fillRes.avgPx}!`);
         await Promise.all([refreshAccountAndChains(walletAddress), refreshGlobalTables()]);
         setTab("live");
       }
@@ -677,17 +729,42 @@ export function App() {
     if (!walletClient || !walletAddress) return;
     setBusyAction(`close-${pos.coin}`);
     try {
-      await closeRealHlPosition(walletClient, walletAddress, pos, pxDecimalsMap[pos.coin] ?? 2);
+      const { avgExitPx } = await closeRealHlPosition(
+        walletClient,
+        walletAddress,
+        pos,
+        pxDecimalsMap[pos.coin] ?? 2
+      );
       const matching = openSnaps.find((s) => s.mode === "LIVE" && s.symbol === pos.coin);
+      const settle = await fetchRealTradeSettlement(
+        walletAddress,
+        pos.coin,
+        matching?.openedAt || Date.now() - 300_000,
+        pos.entryPx,
+        avgExitPx
+      );
       if (matching) {
-        const closed = await closeDbSnap(matching.id, mids[pos.coin] || pos.markPx, "MANUAL", pos.uPnL);
-        if (closed) applySession(closed.session);
+        const closed = await closeDbSnap(matching.id, settle.exitPx, "MANUAL", {
+          entryPxOverride: settle.entryPx,
+          grossPnlUsd: settle.grossPnlUsd,
+          feeUsd: settle.feeUsd,
+          pnlUsdOverride: settle.netPnlUsd,
+        });
+        if (closed) {
+          applySession(closed.session);
+          setSharedSnap(null);
+          setSelectedReceiptId(closed.snap.id);
+        }
       }
-      playSfx(pos.uPnL >= 0 ? "win" : "loss", sfxOn);
-      if (pos.uPnL > 0) {
+      const win = settle.grossPnlUsd > 0;
+      playSfx(win ? "win" : "loss", sfxOn);
+      if (win) {
         confetti({ particleCount: 95, spread: 80, origin: { y: 0.7 }, colors: CONFETTI_COLORS });
+        setTab("wins");
       }
-      toast.success(`Closed ${pos.coin} on Hyperliquid L1!`);
+      toast.success(
+        `Closed ${pos.coin} @ $${settle.exitPx} · ${fmtPnl(settle.grossPnlUsd)} gross (${fmtPnl(settle.netPnlUsd)} net)`
+      );
       await Promise.all([refreshAccountAndChains(walletAddress), refreshGlobalTables()]);
     } catch (e: unknown) {
       toast.error((e as Error)?.message || "Close failed");
@@ -854,6 +931,7 @@ export function App() {
                       selectedSymbol={selectedSymbol}
                       myOpenSnaps={openSnaps}
                       myClosedSnaps={closedSnaps}
+                      hlFills={hlFills}
                       recentGlobalSnaps={recentGlobalSnaps}
                       leaderboard={leaderboard}
                       userRefCode={dbUser?.refCode || "SNAPPERP"}
@@ -964,6 +1042,7 @@ export function App() {
               selectedSymbol={selectedSymbol}
               myOpenSnaps={openSnaps}
               myClosedSnaps={closedSnaps}
+              hlFills={hlFills}
               recentGlobalSnaps={recentGlobalSnaps}
               leaderboard={leaderboard}
               userRefCode={dbUser?.refCode || "SNAPPERP"}

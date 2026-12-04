@@ -40,6 +40,8 @@ export interface DbSnapRecord {
   exitPx: number | null;
   riskUsd: number;
   pnlUsd: number;
+  grossPnlUsd?: number;
+  feeUsd?: number;
   rMultiple: number;
   vibeTag: string;
   reason: "MANUAL" | "TP_HIT" | "SL_HIT" | "BE_RATCHET" | null;
@@ -201,13 +203,26 @@ export async function closeDbSnap(
   snapId: string,
   exitPx: number,
   reason: "MANUAL" | "TP_HIT" | "SL_HIT" | "BE_RATCHET" = "MANUAL",
-  pnlUsdOverride?: number
+  opts?: {
+    pnlUsdOverride?: number;
+    grossPnlUsd?: number;
+    feeUsd?: number;
+    entryPxOverride?: number;
+  }
 ): Promise<{ snap: DbSnapRecord; session: SessionPayload } | null> {
   try {
     const res = await fetch(`/api/snaps/${encodeURIComponent(snapId)}`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action: "close", exitPx, reason, pnlUsdOverride }),
+      body: JSON.stringify({
+        action: "close",
+        exitPx,
+        reason,
+        pnlUsdOverride: opts?.pnlUsdOverride,
+        grossPnlUsd: opts?.grossPnlUsd,
+        feeUsd: opts?.feeUsd,
+        entryPxOverride: opts?.entryPxOverride,
+      }),
     });
     if (!res.ok) return null;
     return (await res.json()) as { snap: DbSnapRecord; session: SessionPayload };

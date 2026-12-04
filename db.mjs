@@ -62,6 +62,18 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS idx_users_ref ON users(referred_by);
 `);
 
+// Safe idempotent schema migrations for exact fee & gross PnL accounting
+for (const sql of [
+  "ALTER TABLE snaps ADD COLUMN gross_pnl_usd REAL NOT NULL DEFAULT 0",
+  "ALTER TABLE snaps ADD COLUMN fee_usd REAL NOT NULL DEFAULT 0",
+]) {
+  try {
+    db.exec(sql);
+  } catch {
+    // column already exists
+  }
+}
+
 function makeRefCode(seed) {
   const clean = String(seed || "")
     .replace(/^0x/i, "")
@@ -139,6 +151,8 @@ function formatSnapRow(row) {
     exitPx: row.exit_px != null ? Number(row.exit_px) : null,
     riskUsd: Number(row.risk_usd),
     pnlUsd: Number(row.pnl_usd || 0),
+    grossPnlUsd: Number(row.gross_pnl_usd || row.pnl_usd || 0),
+    feeUsd: Number(row.fee_usd || 0),
     rMultiple: Number(row.r_multiple || 0),
     vibeTag: row.vibe_tag || "",
     reason: row.reason || null,
@@ -336,7 +350,10 @@ export function lockSnapBe(snapId, newSlPx) {
   };
 }
 
-export function closeSnap(snapId, { exitPx, reason = "MANUAL", pnlUsdOverride = null }) {
+export function closeSnap(
+  snapId,
+  { exitPx, entryPxOverride = null, reason = "MANUAL", pnlUsdOverride = null, grossPnlUsd = null, feeUsd = 0 }
+) {
   const sRow = db.prepare("SELECT * FROM snaps WHERE id = ?").get(snapId);
   if (!sRow) throw new Error("Snap not found");
   if (sRow.status === "CLOSED") {
@@ -347,18 +364,29 @@ export function closeSnap(snapId, { exitPx, reason = "MANUAL", pnlUsdOverride = 
   }
 
   const uRow = db.prepare("SELECT * FROM users WHERE id = ?").get(sRow.user_id);
-  const cleanExit = Number(exitPx) > 0 ? Number(exitPx) : Number(sRow.entry_px);
+  const effectiveEntry = Number(entryPxOverride) > 0 ? Number(entryPxOverride) : Number(sRow.entry_px);
+  const cleanExit = Number(exitPx) > 0 ? Number(exitPx) : effectiveEntry;
+  const cleanFee = Number.isFinite(Number(feeUsd)) ? Number(Number(feeUsd).toFixed(4)) : 0;
+
+  const computedGross =
+    grossPnlUsd != null && Number.isFinite(Number(grossPnlUsd))
+      ? Number(Number(grossPnlUsd).toFixed(4))
+      : pnlUsdOverride != null && Number.isFinite(Number(pnlUsdOverride))
+        ? Number((Number(pnlUsdOverride) + cleanFee).toFixed(4))
+        : Number(
+            (
+              (sRow.side === "LONG" ? cleanExit - effectiveEntry : effectiveEntry - cleanExit) *
+              Number(sRow.size)
+            ).toFixed(4)
+          );
+
   const pnlUsd =
     pnlUsdOverride != null && Number.isFinite(Number(pnlUsdOverride))
-      ? Number(Number(pnlUsdOverride).toFixed(2))
-      : Number(
-          (
-            (sRow.side === "LONG" ? cleanExit - Number(sRow.entry_px) : Number(sRow.entry_px) - cleanExit) *
-            Number(sRow.size)
-          ).toFixed(2)
-        );
+      ? Number(Number(pnlUsdOverride).toFixed(4))
+      : Number((computedGross - cleanFee).toFixed(4));
+
   const isWin = pnlUsd > 0;
-  const rMultiple = Number((pnlUsd / Math.max(0.25, Number(sRow.risk_usd))).toFixed(2));
+  const rMultiple = Number((pnlUsd / Math.max(0.05, Number(sRow.risk_usd))).toFixed(2));
   const nextStreak = isWin ? Number(uRow.streak || 0) + 1 : 0;
   const bestStreak = Math.max(Number(uRow.best_streak || 0), nextStreak);
   const xpGain = isWin ? Math.round(45 + Math.max(0, rMultiple * 30) + nextStreak * 10) : 10;
@@ -367,9 +395,9 @@ export function closeSnap(snapId, { exitPx, reason = "MANUAL", pnlUsdOverride = 
 
   db.prepare(
     `UPDATE snaps
-     SET status = 'CLOSED', exit_px = ?, pnl_usd = ?, r_multiple = ?, reason = ?, closed_at = ?
+     SET status = 'CLOSED', entry_px = ?, exit_px = ?, pnl_usd = ?, gross_pnl_usd = ?, fee_usd = ?, r_multiple = ?, reason = ?, closed_at = ?
      WHERE id = ?`
-  ).run(cleanExit, pnlUsd, rMultiple, cleanReason, now, snapId);
+  ).run(effectiveEntry, cleanExit, pnlUsd, computedGross, cleanFee, rMultiple, cleanReason, now, snapId);
 
   const nextCash =
     sRow.mode === "PAPER" ? Number((Number(uRow.paper_cash ?? 1000) + pnlUsd).toFixed(2)) : Number(uRow.paper_cash ?? 1000);

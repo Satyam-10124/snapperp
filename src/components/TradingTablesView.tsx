@@ -1,10 +1,11 @@
 import { useState } from "react";
-import { Share2, Trophy, Activity, Layers, ArrowUpRight, RefreshCw } from "lucide-react";
+import { Share2, Trophy, Activity, Layers, ArrowUpRight, RefreshCw, CheckCircle2 } from "lucide-react";
 import type { MarketWallSnapshot } from "../lib/wall-scanner";
 import type { DbSnapRecord, LeaderboardResponse } from "../lib/api";
-import { Flame, fmtPx, shortAddr } from "./Bits";
+import type { LiveHlFill } from "../lib/hyperliquid";
+import { Flame, fmtPx, fmtPnl, shortAddr } from "./Bits";
 
-type TableTab = "scanner" | "snaps" | "leaderboard";
+type TableTab = "scanner" | "snaps" | "hlfills" | "leaderboard";
 
 const APP_ORIGIN =
   (import.meta.env.VITE_APP_URL as string | undefined) ||
@@ -23,6 +24,7 @@ export default function TradingTablesView({
   selectedSymbol,
   myOpenSnaps,
   myClosedSnaps,
+  hlFills,
   recentGlobalSnaps,
   leaderboard,
   userRefCode,
@@ -35,6 +37,7 @@ export default function TradingTablesView({
   selectedSymbol: string;
   myOpenSnaps: DbSnapRecord[];
   myClosedSnaps: DbSnapRecord[];
+  hlFills: LiveHlFill[];
   recentGlobalSnaps: DbSnapRecord[];
   leaderboard: LeaderboardResponse | null;
   userRefCode: string;
@@ -79,6 +82,11 @@ export default function TradingTablesView({
               id: "snaps" as const,
               label: `My Snaps (${allMySnaps.length})`,
               icon: <Activity className="w-3.5 h-3.5" />,
+            },
+            {
+              id: "hlfills" as const,
+              label: `HL Fills (${hlFills.length})`,
+              icon: <CheckCircle2 className="w-3.5 h-3.5" />,
             },
             { id: "leaderboard" as const, label: "Leaderboard", icon: <Trophy className="w-3.5 h-3.5" /> },
           ].map((t) => (
@@ -261,7 +269,7 @@ export default function TradingTablesView({
                           ) : (
                             <div>
                               <div className={`font-display font-bold text-sm ${green ? "text-long-ink" : "text-short-ink"}`}>
-                                {green ? "+" : "-"}${Math.abs(s.pnlUsd).toFixed(2)}
+                                {fmtPnl(s.mode === "LIVE" && (s.feeUsd || 0) > 0 ? (s.grossPnlUsd ?? s.pnlUsd) : s.pnlUsd)}
                               </div>
                               <div className="text-[10px] font-mono text-muted">
                                 {s.rMultiple >= 0 ? "+" : ""}
@@ -289,6 +297,70 @@ export default function TradingTablesView({
                               </button>
                             )}
                           </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* TAB 2B: VERIFIED ON-CHAIN HYPERLIQUID FILLS (MATCHES HYPERDASH 100%) */}
+      {subTab === "hlfills" && (
+        <div className="bg-white rounded-[22px] sticker overflow-hidden">
+          <div className="px-3.5 py-2 bg-aqua border-b-2 border-ink font-display font-bold text-sm flex items-center justify-between">
+            <span>⚡ Verified Hyperliquid L1 Fills</span>
+            <span className="text-[11px] font-extrabold">Exact On-Chain Ledger</span>
+          </div>
+          {hlFills.length === 0 ? (
+            <div className="p-8 text-center text-xs font-extrabold text-muted">
+              Connect your wallet to stream your exact on-chain Hyperliquid L1 fills!
+            </div>
+          ) : (
+            <div className="overflow-x-auto max-h-[340px]">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr className="bg-ground border-b border-ink/20 text-[10.5px] uppercase text-muted">
+                    <th className="py-2 px-3 font-black">Fill</th>
+                    <th className="py-2 px-2 font-black">Size @ Px</th>
+                    <th className="py-2 px-2 font-black">Gross PnL</th>
+                    <th className="py-2 px-3 font-black text-right">Fee</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {hlFills.slice(0, 30).map((f, i) => {
+                    const hasClosed = Math.abs(f.closedPnl) > 0;
+                    const green = f.closedPnl >= 0;
+                    return (
+                      <tr key={`${f.hash}-${i}`} className="border-b border-ink/10 hover:bg-ground/50">
+                        <td className="py-2 px-3">
+                          <div className="font-display font-bold text-sm">{f.coin}</div>
+                          <div className="text-[10px] font-bold text-muted">
+                            {f.dir} · {timeAgo(f.time)} ago
+                          </div>
+                        </td>
+                        <td className="py-2 px-2 font-mono text-[11px]">
+                          <div>
+                            {f.sz} @ {fmtPx(f.px)}
+                          </div>
+                          <div className="text-[10px] text-muted">
+                            ${(f.sz * f.px).toFixed(2)} notional
+                          </div>
+                        </td>
+                        <td className="py-2 px-2">
+                          {hasClosed ? (
+                            <span className={`font-display font-bold text-sm ${green ? "text-long-ink" : "text-short-ink"}`}>
+                              {fmtPnl(f.closedPnl)}
+                            </span>
+                          ) : (
+                            <span className="text-[10.5px] font-extrabold text-muted">Opened</span>
+                          )}
+                        </td>
+                        <td className="py-2 px-3 text-right font-mono text-[11px] text-muted">
+                          -${(f.fee + f.builderFee).toFixed(4)}
                         </td>
                       </tr>
                     );

@@ -70,7 +70,14 @@ export function fmtPx(px: number, decimals?: number): string {
     })}`;
   }
   if (px >= 1000) return `$${px.toLocaleString("en-US", { maximumFractionDigits: 1 })}`;
-  if (px >= 10) return `$${px.toFixed(2)}`;
+  if (px >= 10) return `$${px.toFixed(3).replace(/0$/, "")}`;
   if (px >= 1) return `$${px.toFixed(3)}`;
   return `$${px.toFixed(4)}`;
+}
+
+export function fmtPnl(val: number): string {
+  const abs = Math.abs(val);
+  const sign = val >= 0 ? "+" : "-";
+  if (abs > 0 && abs < 0.25) return `${sign}$${abs.toFixed(3)}`;
+  return `${sign}$${abs.toFixed(2)}`;
 }

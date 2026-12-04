@@ -261,12 +261,119 @@ export async function withdrawUsdcFromHyperliquid(
   });
 }
 
+export interface LiveHlFill {
+  coin: string;
+  dir: string;
+  px: number;
+  sz: number;
+  closedPnl: number;
+  fee: number;
+  builderFee: number;
+  time: number;
+  hash: string;
+}
+
+export interface RealTradeSettlement {
+  entryPx: number;
+  exitPx: number;
+  grossPnlUsd: number;
+  feeUsd: number;
+  netPnlUsd: number;
+  closedAt: number;
+}
+
+/** Fast 2-second Hyperliquid allMids price feed for live chart ticking & real-time uPnL */
+export async function fetchFastHlMids(): Promise<Record<string, number> | null> {
+  const raw = await hlInfoRaw<Record<string, string>>({ type: "allMids" });
+  if (!raw) return null;
+  const out: Record<string, number> = {};
+  for (const [k, v] of Object.entries(raw)) {
+    const n = Number(v);
+    if (Number.isFinite(n) && n > 0) out[k] = n;
+  }
+  return out;
+}
+
+/** Fetch user's real verified Hyperliquid L1 fills (matches Hyperdash / app.hyperliquid.xyz 100%) */
+export async function fetchRealHlFills(address: Address, limit = 40): Promise<LiveHlFill[]> {
+  const raw = await hlInfoRaw<any[]>({ type: "userFills", user: address });
+  if (!Array.isArray(raw)) return [];
+  return raw.slice(0, limit).map((f) => ({
+    coin: String(f.coin || ""),
+    dir: String(f.dir || ""),
+    px: Number(f.px || 0),
+    sz: Number(f.sz || 0),
+    closedPnl: Number(f.closedPnl || 0),
+    fee: Number(f.fee || 0),
+    builderFee: Number(f.builderFee || 0),
+    time: Number(f.time || 0),
+    hash: String(f.hash || ""),
+  }));
+}
+
+/**
+ * Fetches exact on-chain Hyperliquid L1 settlement for a closed scalp via userFillsByTime:
+ * Returns exact weighted Entry Fill Px, Exit Fill Px, Gross Realized PnL, Total Fees, and Net PnL!
+ */
+export async function fetchRealTradeSettlement(
+  address: Address,
+  coin: string,
+  openedAtMs: number,
+  fallbackEntry: number,
+  fallbackExit: number
+): Promise<RealTradeSettlement> {
+  const startTime = Math.max(0, openedAtMs - 15_000);
+  let fills: any[] = [];
+  // Retry briefly so Hyperliquid's fill indexer has committed the just-closed IOC fill
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const raw = await hlInfoRaw<any[]>({ type: "userFillsByTime", user: address, startTime });
+    fills = (Array.isArray(raw) ? raw : []).filter((f) => String(f.coin) === coin);
+    const hasClosing = fills.some((f) => Math.abs(Number(f.closedPnl || 0)) > 0 || String(f.dir || "").startsWith("Close"));
+    if (hasClosing) break;
+    await new Promise((r) => setTimeout(r, 550));
+  }
+
+  let openNotional = 0;
+  let openSz = 0;
+  let closeNotional = 0;
+  let closeSz = 0;
+  let grossPnl = 0;
+  let totalFees = 0;
+  let lastCloseTs = Date.now();
+
+  for (const f of fills) {
+    const px = Number(f.px || 0);
+    const sz = Number(f.sz || 0);
+    const dir = String(f.dir || "");
+    const cPnl = Number(f.closedPnl || 0);
+    const fee = Number(f.fee || 0) + Number(f.builderFee || 0);
+    totalFees += fee;
+    if (dir.startsWith("Close") || Math.abs(cPnl) > 0) {
+      closeNotional += px * sz;
+      closeSz += sz;
+      grossPnl += cPnl;
+      if (Number(f.time || 0) > lastCloseTs) lastCloseTs = Number(f.time);
+    } else if (dir.startsWith("Open")) {
+      openNotional += px * sz;
+      openSz += sz;
+    }
+  }
+
+  const entryPx = openSz > 0 ? Number((openNotional / openSz).toPrecision(6)) : fallbackEntry;
+  const exitPx = closeSz > 0 ? Number((closeNotional / closeSz).toPrecision(6)) : fallbackExit;
+  const grossPnlUsd = Number(grossPnl.toFixed(4));
+  const feeUsd = Number(totalFees.toFixed(4));
+  const netPnlUsd = Number((grossPnl - totalFees).toFixed(4));
+
+  return { entryPx, exitPx, grossPnlUsd, feeUsd, netPnlUsd, closedAt: lastCloseTs };
+}
+
 export async function executeRealHlScalp(
   walletClient: WalletClient,
   masterAddr: Address,
   plan: ComputedScalpPlan,
   attachBuilderFee: boolean
-): Promise<string> {
+): Promise<{ avgPx: number; filledSz: number; statusText: string }> {
   const signer = getTradingSigner(masterAddr, walletClient);
   const exch = new ExchangeClient({ transport, wallet: signer });
   const isLong = plan.market.side === "LONG";
@@ -321,7 +428,13 @@ export async function executeRealHlScalp(
     ...(builderParam ? { builder: builderParam } : {}),
   });
 
-  return JSON.stringify(res?.response?.data?.statuses?.[0] || "submitted");
+  const st0: any = res?.response?.data?.statuses?.[0];
+  if (st0?.error) {
+    throw new Error(String(st0.error));
+  }
+  const avgPx = Number(st0?.filled?.avgPx || plan.entryPx);
+  const filledSz = Number(st0?.filled?.totalSz || plan.size);
+  return { avgPx, filledSz, statusText: JSON.stringify(st0 || "submitted") };
 }
 
 export async function closeRealHlPosition(
@@ -329,12 +442,12 @@ export async function closeRealHlPosition(
   masterAddr: Address,
   pos: LiveHlPosition,
   pxDecimals: number
-): Promise<void> {
+): Promise<{ avgExitPx: number }> {
   const signer = getTradingSigner(masterAddr, walletClient);
   const exch = new ExchangeClient({ transport, wallet: signer });
   const isLong = pos.side === "LONG";
   const closePx = formatHlPrice(isLong ? pos.markPx * 0.992 : pos.markPx * 1.008, pxDecimals);
-  await exch.order({
+  const res = await exch.order({
     orders: [
       {
         a: pos.assetIndex,
@@ -347,6 +460,24 @@ export async function closeRealHlPosition(
     ],
     grouping: "na",
   });
+
+  // Cancel any leftover resting reduce-only SL/TP triggers for this coin so zero orphan orders remain!
+  try {
+    const open = await hlInfo.frontendOpenOrders({ user: masterAddr });
+    const leftovers = (open || []).filter((o: any) => o.coin === pos.coin && o.reduceOnly);
+    if (leftovers.length) {
+      await exch.cancel({
+        cancels: leftovers.map((o: any) => ({ a: pos.assetIndex, o: Number(o.oid) })),
+      });
+    }
+  } catch {
+    // non-fatal
+  }
+
+  const st0: any = res?.response?.data?.statuses?.[0];
+  if (st0?.error) throw new Error(String(st0.error));
+  const avgExitPx = Number(st0?.filled?.avgPx || pos.markPx);
+  return { avgExitPx };
 }
 
 export async function ratchetRealStopToBreakeven(

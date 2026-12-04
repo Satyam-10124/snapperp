@@ -3,7 +3,7 @@ import type { DbSnapRecord } from "../lib/api";
 import type { LiveHlAccountState, LiveHlPosition } from "../lib/hyperliquid";
 import Teddy from "./Teddy";
 import CandleChart from "./CandleChart";
-import { Stat, fmtPx } from "./Bits";
+import { Stat, fmtPx, fmtPnl } from "./Bits";
 
 interface Rung {
   n: number;
@@ -132,7 +132,7 @@ export default function LiveGuardView({
                         upnl >= 0 ? "text-long-ink" : "text-short-ink"
                       }`}
                     >
-                      {upnl >= 0 ? "+" : "-"}${Math.abs(upnl).toFixed(2)}
+                      {fmtPnl(upnl)}
                     </div>
                   </div>
                   <Teddy size={74} mood={upnl > riskUsd * 0.5 ? "hype" : upnl >= 0 ? "guard" : "idle"} />
@@ -232,8 +232,11 @@ export default function LiveGuardView({
       {!showingPaper &&
         realPositions.map((pos) => {
           const mid = mids[pos.coin] || pos.markPx;
-          const upnl = pos.uPnL;
           const isLong = pos.side === "LONG";
+          const upnl =
+            mid > 0 && pos.entryPx > 0
+              ? (isLong ? mid - pos.entryPx : pos.entryPx - mid) * pos.size
+              : pos.uPnL;
           const pxDec = pxDecimalsMap[pos.coin] ?? 2;
           const slApprox = isLong ? pos.entryPx * 0.992 : pos.entryPx * 1.008;
           const tpApprox = isLong ? pos.entryPx * 1.016 : pos.entryPx * 0.984;
@@ -251,7 +254,7 @@ export default function LiveGuardView({
                         upnl >= 0 ? "text-long-ink" : "text-short-ink"
                       }`}
                     >
-                      {upnl >= 0 ? "+" : "-"}${Math.abs(upnl).toFixed(2)}
+                      {fmtPnl(upnl)}
                     </div>
                   </div>
                   <Teddy size={74} mood={upnl >= 0 ? "guard" : "idle"} />
