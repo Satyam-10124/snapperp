@@ -6,6 +6,7 @@ interface ImportMetaEnv {
   readonly VITE_HL_REFERRAL_CODE?: string;
   readonly VITE_LIGHTER_REF_URL?: string;
   readonly VITE_APP_URL?: string;
+  readonly VITE_WC_PROJECT_ID?: string;
 }
 
 interface ImportMeta {
@@ -18,5 +19,14 @@ interface Window {
       ready?: () => void;
       expand?: () => void;
     };
+  };
+  ethereum?: {
+    request: (args: { method: string; params?: unknown[] }) => Promise<unknown>;
+    on?: (event: string, cb: (...args: unknown[]) => void) => void;
+    removeListener?: (event: string, cb: (...args: unknown[]) => void) => void;
+    isMetaMask?: boolean;
+    isRabby?: boolean;
+    isPhantom?: boolean;
+    isCoinbaseWallet?: boolean;
   };
 }

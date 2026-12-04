@@ -1,11 +1,11 @@
 import { ExchangeClient, HttpTransport, InfoClient } from "@nktkas/hyperliquid";
-import { createWalletClient, custom, type Address, type WalletClient } from "viem";
+import { type Address, type WalletClient } from "viem";
 import { generatePrivateKey, privateKeyToAccount, type PrivateKeyAccount } from "viem/accounts";
-import { arbitrum } from "viem/chains";
 import { formatHlPrice, type ComputedScalpPlan } from "./wall-scanner";
 
 const ZERO_ADDR = "0x0000000000000000000000000000000000000000";
-const SESSION_AGENT_STORAGE = "snapperp_hl_session_agent_v1";
+const PERSISTED_AGENT_KEY = "snapperp_hl_agent_v2";
+const LEGACY_SESSION_KEY = "snapperp_hl_session_agent_v1";
 
 export const BUILDER_ADDRESS = (
   (import.meta.env.VITE_BUILDER_ADDRESS as string | undefined) || ZERO_ADDR
@@ -29,83 +29,100 @@ export interface LiveHlPosition {
 
 export interface LiveHlAccountState {
   address: Address;
+  isUnified: boolean;
   accountValue: number;
   withdrawable: number;
+  perpAccountValue: number;
+  spotUsdcTotal: number;
+  spotUsdcAvailable: number;
   marginUsed: number;
   totalUpnl: number;
   builderApproved: boolean;
   approvedFeeRate: number;
   oneTapEnabled: boolean;
+  onChainAgentActive: boolean;
   positions: LiveHlPosition[];
   openOrdersCount: number;
-}
-
-declare global {
-  interface Window {
-    ethereum?: {
-      request: (args: { method: string; params?: unknown[] }) => Promise<unknown>;
-      on?: (event: string, cb: (...args: unknown[]) => void) => void;
-      removeListener?: (event: string, cb: (...args: unknown[]) => void) => void;
-    };
-  }
 }
 
 const transport = new HttpTransport();
 export const hlInfo = new InfoClient({ transport });
 
 function getStoredSessionAgent(masterAddr: Address): PrivateKeyAccount | null {
+  const key = `${PERSISTED_AGENT_KEY}_${masterAddr.toLowerCase()}`;
+  const legacyKey = `${LEGACY_SESSION_KEY}_${masterAddr.toLowerCase()}`;
   try {
-    const raw = sessionStorage.getItem(`${SESSION_AGENT_STORAGE}_${masterAddr.toLowerCase()}`);
+    const raw = localStorage.getItem(key) || sessionStorage.getItem(legacyKey);
     if (raw && /^0x[a-fA-F0-9]{64}$/.test(raw)) {
+      if (!localStorage.getItem(key)) localStorage.setItem(key, raw);
       return privateKeyToAccount(raw as `0x${string}`);
     }
   } catch {
-    // ignore
+    // ignore storage restrictions
   }
   return null;
 }
 
 function saveSessionAgent(masterAddr: Address, pk: `0x${string}`): PrivateKeyAccount {
-  sessionStorage.setItem(`${SESSION_AGENT_STORAGE}_${masterAddr.toLowerCase()}`, pk);
+  const key = `${PERSISTED_AGENT_KEY}_${masterAddr.toLowerCase()}`;
+  try {
+    localStorage.setItem(key, pk);
+  } catch {
+    sessionStorage.setItem(`${LEGACY_SESSION_KEY}_${masterAddr.toLowerCase()}`, pk);
+  }
   return privateKeyToAccount(pk);
 }
 
 export function clearSessionAgent(masterAddr: Address): void {
   try {
-    sessionStorage.removeItem(`${SESSION_AGENT_STORAGE}_${masterAddr.toLowerCase()}`);
+    localStorage.removeItem(`${PERSISTED_AGENT_KEY}_${masterAddr.toLowerCase()}`);
+    sessionStorage.removeItem(`${LEGACY_SESSION_KEY}_${masterAddr.toLowerCase()}`);
   } catch {
     // ignore
   }
 }
 
 function getTradingSigner(masterAddr: Address, walletClient: WalletClient): any {
-  // Prefer browser-local approved 1-Tap session agent so scalps execute with ZERO MetaMask popups!
   const sessionAcc = getStoredSessionAgent(masterAddr);
   return sessionAcc || walletClient;
 }
 
-export async function connectEvmWallet(): Promise<{ address: Address; walletClient: WalletClient }> {
-  if (!window.ethereum) {
-    throw new Error("No EVM wallet detected. Install MetaMask, Rabby, or Phantom to trade real USDC.");
+async function hlInfoRaw<T>(payload: Record<string, unknown>): Promise<T | null> {
+  try {
+    const r = await fetch("https://api.hyperliquid.xyz/info", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    if (!r.ok) return null;
+    return (await r.json()) as T;
+  } catch {
+    return null;
   }
-  const accounts = (await window.ethereum.request({ method: "eth_requestAccounts" })) as string[];
-  if (!accounts?.length) throw new Error("Wallet connection rejected.");
-  const address = accounts[0] as Address;
-  const walletClient = createWalletClient({
-    account: address,
-    chain: arbitrum,
-    transport: custom(window.ethereum),
-  });
-  return { address, walletClient };
 }
 
+/**
+ * Fetches COMPLETE Hyperliquid account state:
+ * - Supports Hyperliquid Unified Account (spotClearinghouseState USDC used as Perps margin!)
+ * - Supports Classic Perps + Spot accounts (surfaces spotUsdcAvailable for 1-tap Spot->Perps move)
+ * - Verifies on-chain extraAgents so 1-Tap session persists across page reloads!
+ */
 export async function fetchRealHlAccount(
   address: Address,
   mids: Record<string, number>,
   assetIndexMap: Record<string, number>
 ): Promise<LiveHlAccountState> {
-  const [state, openOrders, maxFee] = await Promise.all([
+  const [state, spotState, abstraction, extraAgents, openOrders, maxFee] = await Promise.all([
     hlInfo.clearinghouseState({ user: address }),
+    hlInfoRaw<{ balances?: Array<{ coin: string; total: string; hold: string }> }>({
+      type: "spotClearinghouseState",
+      user: address,
+    }),
+    hlInfoRaw<string>({ type: "userAbstraction", user: address }),
+    hlInfoRaw<Array<{ name?: string; address: string; validUntil?: number }>>({
+      type: "extraAgents",
+      user: address,
+    }),
     hlInfo.openOrders({ user: address }),
     BUILDER_ADDRESS !== ZERO_ADDR
       ? hlInfo.maxBuilderFee({ user: address, builder: BUILDER_ADDRESS }).catch(() => 0)
@@ -136,25 +153,60 @@ export async function fetchRealHlAccount(
     });
   }
 
+  const usdcSpot = (spotState?.balances || []).find((b) => b.coin === "USDC");
+  const spotUsdcTotal = Number(usdcSpot?.total || 0);
+  const spotUsdcHold = Number(usdcSpot?.hold || 0);
+  const spotUsdcAvailable = Math.max(0, spotUsdcTotal - spotUsdcHold);
+
+  const perpAccountValue = Number(state.marginSummary?.accountValue || 0);
+  const perpWithdrawable = Number(state.withdrawable || 0);
+  const isUnified = abstraction === "unifiedAccount";
+
+  // Match Hyperliquid's official Portfolio Value down to the cent!
+  const accountValue = isUnified
+    ? Number((spotUsdcTotal + perpAccountValue).toFixed(2))
+    : Number(perpAccountValue.toFixed(2));
+  const withdrawable = isUnified
+    ? Number(Math.max(spotUsdcAvailable, perpWithdrawable).toFixed(2))
+    : Number(perpWithdrawable.toFixed(2));
+
+  const localAgent = getStoredSessionAgent(address);
+  const now = Date.now();
+  const activeAgents = Array.isArray(extraAgents)
+    ? extraAgents.filter((a) => !a.validUntil || Number(a.validUntil) > now)
+    : [];
+  const onChainAgentActive = activeAgents.some(
+    (a) => a.name === "SnapPerp1Tap" || (localAgent && a.address.toLowerCase() === localAgent.address.toLowerCase())
+  );
+  const localAgentMatchesOnChain = Boolean(
+    localAgent &&
+      activeAgents.some((a) => a.address.toLowerCase() === localAgent.address.toLowerCase())
+  );
+
   const approvedFeeRate = Number(maxFee || 0);
   return {
     address,
-    accountValue: Number(state.marginSummary?.accountValue || 0),
-    withdrawable: Number(state.withdrawable || 0),
+    isUnified,
+    accountValue,
+    withdrawable,
+    perpAccountValue: Number(perpAccountValue.toFixed(2)),
+    spotUsdcTotal: Number(spotUsdcTotal.toFixed(2)),
+    spotUsdcAvailable: Number(spotUsdcAvailable.toFixed(2)),
     marginUsed: Number(state.marginSummary?.totalMarginUsed || 0),
     totalUpnl: Number(totalUpnl.toFixed(2)),
     builderApproved: BUILDER_ADDRESS === ZERO_ADDR || approvedFeeRate >= BUILDER_FEE_BPS * 10,
     approvedFeeRate,
-    oneTapEnabled: Boolean(getStoredSessionAgent(address)),
+    oneTapEnabled: localAgentMatchesOnChain,
+    onChainAgentActive,
     positions,
     openOrdersCount: (openOrders || []).length,
   };
 }
 
 /**
- * Enables true 1-Tap Zero-Popup Scalping on Hyperliquid L1:
- * 1) Generates an ephemeral session key strictly inside the user's own browser sessionStorage
- * 2) Approves that agent key on-chain (trading ONLY — cannot withdraw funds!)
+ * Enables persistent 1-Tap Zero-Popup Scalping on Hyperliquid L1:
+ * 1) Generates a trading-only ephemeral key stored strictly in user's browser localStorage
+ * 2) Approves that agent key on-chain (trading ONLY — cannot withdraw!)
  * 3) Approves SnapPerp's 3 bps Builder Code if not yet approved
  */
 export async function enableOneTapTrading(
@@ -182,15 +234,12 @@ export async function enableOneTapTrading(
   return agentAcc.address;
 }
 
-export async function approveSnapPerpBuilder(walletClient: WalletClient): Promise<void> {
-  if (BUILDER_ADDRESS === ZERO_ADDR) {
-    throw new Error("Configure VITE_BUILDER_ADDRESS in .env to collect Builder Fees.");
-  }
+export async function transferSpotToPerp(walletClient: WalletClient, amountUsd: number): Promise<void> {
+  if (amountUsd <= 0) throw new Error("Amount must be positive");
   const exch = new ExchangeClient({ transport, wallet: walletClient as any });
-  const pctRate = `${(BUILDER_FEE_BPS / 100).toFixed(2)}%`;
-  await exch.approveBuilderFee({
-    maxFeeRate: pctRate,
-    builder: BUILDER_ADDRESS,
+  await exch.usdClassTransfer({
+    amount: amountUsd.toFixed(2),
+    toPerp: true,
   });
 }
 
@@ -199,9 +248,6 @@ export async function bindSnapPerpReferrer(walletClient: WalletClient, code = DE
   await exch.setReferrer({ code: code.trim().toUpperCase() });
 }
 
-/**
- * Direct non-custodial Hyperliquid L1 withdrawal back to the user's own Arbitrum wallet.
- */
 export async function withdrawUsdcFromHyperliquid(
   walletClient: WalletClient,
   destination: Address,

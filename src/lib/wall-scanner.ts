@@ -52,14 +52,19 @@ export function formatHlPrice(px: number, pxDecimals: number): string {
   return Number(sig.toFixed(pxDecimals)).toString();
 }
 
-export function buildScalpPlan(market: MarketWallSnapshot, riskUsd: number): ComputedScalpPlan {
+export function buildScalpPlan(
+  market: MarketWallSnapshot,
+  riskUsd: number,
+  maxNotionalCap?: number
+): ComputedScalpPlan {
   const slPct = market.symbol === "BTC" ? 0.0068 : market.symbol === "ETH" ? 0.0074 : 0.0085;
   const tpPct = slPct * 2.05; // Strict 2.05R true-scalp asymmetry
   const rawNotional = riskUsd / slPct;
-  const clampedNotional = Math.max(15, Math.min(2500, rawNotional));
+  const cap = maxNotionalCap && maxNotionalCap >= 11 ? Math.min(2500, maxNotionalCap) : 2500;
+  const clampedNotional = Math.max(12, Math.min(cap, rawNotional));
   const rawSize = clampedNotional / market.livePx;
   const factor = 10 ** market.szDecimals;
-  const size = Math.max(1 / factor, Math.floor(rawSize * factor) / factor);
+  const size = Math.max(1 / factor, Math.ceil((rawSize * factor) - 1e-9) / factor);
   const notionalUsd = Number((size * market.livePx).toFixed(2));
   const entryPx = Number(formatHlPrice(market.livePx, market.pxDecimals));
   const isLong = market.side === "LONG";

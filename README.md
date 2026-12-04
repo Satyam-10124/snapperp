@@ -6,7 +6,9 @@
 ![Stack](https://img.shields.io/badge/React%2018-TypeScript%20%7C%20Tailwind%20%7C%20Motion%20%7C%20viem-16122b)
 ![DEX](https://img.shields.io/badge/Hyperliquid%20L1%20%2B%20Lighter%20L2-Non--Custodial-3ddc97)
 
-## What's Inside (`v3.0.0`)
+## What's Inside (`v3.1.0`)
+- **Desktop + Smartphone WalletConnect v2 & Persistent Sessions:** EIP-6963 auto-discovery (MetaMask, Rabby, Phantom, Coinbase), WalletConnect v2 QR/mobile modal (`@walletconnect/ethereum-provider`), smartphone deep links, and silent session restoration across page refreshes!
+- **Hyperliquid Unified Account + Spot/Perps Support:** Reads both `clearinghouseState` and `spotClearinghouseState` + `userAbstraction` (`unifiedAccount`) with exact portfolio matching, on-chain `extraAgents` verification, and 1-tap `Spot → Perps` transfer (`usdClassTransfer`).
 - **Live Interactive Candlestick Charts (`CandleChart`):** Real Hyperliquid OHLCV candles (`1m / 5m / 15m / 1h`) with Entry, Stop-Loss, and Take-Profit overlay lines right inside the Swipe Cards, Live Guarding Room, and Desktop Studio!
 - **Interactive Trading Tables (`Wall Matrix` · `My Snaps` · `Global Leaderboard & Tape`):** All 8 perps side-by-side with 1-click card loading, DB-persisted user snap history with 1-tap X sharing, and real-time trader rankings.
 - **SQLite WAL User Management & Product Engine (`db.mjs`):** Persistent user profiles, editable handles, seamless guest-to-wallet account merge, referral tracking, XP/streaks/play balance persistence, and shareable public snap receipt permalinks (`https://snapperp.tech/?snap=SP-...`).

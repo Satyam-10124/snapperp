@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import confetti from "canvas-confetti";
 import { Toaster, toast } from "sonner";
 import { Volume2, VolumeX } from "lucide-react";
-import type { Address, WalletClient } from "viem";
+import type { Address } from "viem";
 import {
   buildScalpPlan,
   fetchLiveWallSnapshots,
@@ -27,17 +27,28 @@ import {
 } from "./lib/api";
 import {
   bindSnapPerpReferrer,
+  clearSessionAgent,
   closeRealHlPosition,
-  connectEvmWallet,
   DEFAULT_REFERRAL_CODE,
   enableOneTapTrading,
   executeRealHlScalp,
   fetchRealHlAccount,
   ratchetRealStopToBreakeven,
+  transferSpotToPerp,
   withdrawUsdcFromHyperliquid,
   type LiveHlAccountState,
   type LiveHlPosition,
 } from "./lib/hyperliquid";
+import {
+  connectInjectedWallet,
+  connectWalletConnect,
+  disconnectWalletSession,
+  getDiscoveredWallets,
+  initWalletDiscovery,
+  restoreWalletSession,
+  type ConnectedWalletSession,
+  type DiscoveredWallet,
+} from "./lib/wallet";
 import {
   depositUsdcToHyperliquid,
   depositUsdcToLighterViaRelay,
@@ -54,13 +65,20 @@ import WinsStudioView from "./components/WinsStudioView";
 import WalletPlayView from "./components/WalletPlayView";
 import CandleChart from "./components/CandleChart";
 import TradingTablesView from "./components/TradingTablesView";
+import WalletConnectModal from "./components/WalletConnectModal";
 
 const CONFETTI_COLORS = ["#3DDC97", "#FFE45C", "#97FCE4", "#FF7A7A", "#E4DBFF"];
 
 export function App() {
   const [tab, setTab] = useState<AppTab>("cards");
-  const [mode, setMode] = useState<"PAPER" | "LIVE">("PAPER");
-  const [riskUsd, setRiskUsd] = useState<number>(5);
+  const [mode, setMode] = useState<"PAPER" | "LIVE">(() => {
+    try {
+      return localStorage.getItem("snapperp_mode_v1") === "LIVE" ? "LIVE" : "PAPER";
+    } catch {
+      return "PAPER";
+    }
+  });
+  const [riskUsd, setRiskUsd] = useState<number>(2);
   const [sfxOn, setSfxOn] = useState<boolean>(true);
   const [selectedSymbol, setSelectedSymbol] = useState<string>("HYPE");
   const [selectedReceiptId, setSelectedReceiptId] = useState<string | null>(null);
@@ -78,9 +96,10 @@ export function App() {
   const [leaderboard, setLeaderboard] = useState<LeaderboardResponse | null>(null);
   const [recentGlobalSnaps, setRecentGlobalSnaps] = useState<DbSnapRecord[]>([]);
 
-  // Real non-custodial EVM wallet + Hyperliquid + Lighter + Base/Arb USDC
-  const [walletAddress, setWalletAddress] = useState<Address | null>(null);
-  const [walletClient, setWalletClient] = useState<WalletClient | null>(null);
+  // Persistent Wallet Session (Injected / EIP-6963 / WalletConnect v2)
+  const [walletSession, setWalletSession] = useState<ConnectedWalletSession | null>(null);
+  const [discoveredWallets, setDiscoveredWallets] = useState<DiscoveredWallet[]>([]);
+  const [connectModalOpen, setConnectModalOpen] = useState<boolean>(false);
   const [hlAccount, setHlAccount] = useState<LiveHlAccountState | null>(null);
   const [chainBalances, setChainBalances] = useState<UserChainBalances | null>(null);
 
@@ -90,6 +109,17 @@ export function App() {
   const marketsRef = useRef<MarketWallSnapshot[]>([]);
   const openSnapsRef = useRef<DbSnapRecord[]>([]);
   const autoClosingIdsRef = useRef<Set<string>>(new Set());
+
+  const walletAddress = walletSession?.address ?? null;
+  const walletClient = walletSession?.walletClient ?? null;
+
+  useEffect(() => {
+    try {
+      localStorage.setItem("snapperp_mode_v1", mode);
+    } catch {
+      // ignore
+    }
+  }, [mode]);
 
   const applySession = useCallback((sess: SessionPayload | null) => {
     if (!sess) return;
@@ -105,10 +135,25 @@ export function App() {
     setRecentGlobalSnaps(rec);
   }, []);
 
-  // Boot: Telegram Mini App expand + capture ?ref= & ?snap= + sync SQLite guest session
+  const refreshAccountAndChains = useCallback(async (addr: Address) => {
+    const idxMap: Record<string, number> = {};
+    for (const m of marketsRef.current) idxMap[m.symbol] = m.hlAssetIndex;
+    const [hl, chains] = await Promise.all([
+      fetchRealHlAccount(addr, midsRef.current, idxMap).catch(() => null),
+      fetchUserChainBalances(addr).catch(() => null),
+    ]);
+    if (hl) setHlAccount(hl);
+    if (chains) setChainBalances(chains);
+  }, []);
+
+  // Boot: Telegram expand, EIP-6963 discovery, silent wallet session restore (stays connected on refresh!), & DB sync
   useEffect(() => {
     window.Telegram?.WebApp?.ready?.();
     window.Telegram?.WebApp?.expand?.();
+
+    const stopDiscovery = initWalletDiscovery((list) => setDiscoveredWallets(list));
+    setDiscoveredWallets(getDiscoveredWallets());
+
     let refCode: string | null = null;
     try {
       const qs = new URLSearchParams(window.location.search);
@@ -133,26 +178,84 @@ export function App() {
     }
 
     const guestId = getOrCreateGuestId();
-    syncDbSession({ guestId, referredBy: refCode }).then(applySession);
-    refreshGlobalTables();
-  }, [applySession, refreshGlobalTables]);
+    // Restore wallet session silently on page refresh BEFORE finalizing DB sync
+    restoreWalletSession().then(async (restored) => {
+      if (restored) {
+        setWalletSession(restored);
+        const synced = await syncDbSession({
+          walletAddress: restored.address,
+          guestId,
+          referredBy: refCode,
+        });
+        applySession(synced);
+        refreshAccountAndChains(restored.address);
+      } else {
+        const synced = await syncDbSession({ guestId, referredBy: refCode });
+        applySession(synced);
+      }
+      refreshGlobalTables();
+    });
+
+    return () => stopDiscovery();
+  }, [applySession, refreshAccountAndChains, refreshGlobalTables]);
+
+  // Listen for live account switches / disconnects on active EIP-1193 provider (desktop or WalletConnect)
+  useEffect(() => {
+    if (!walletSession) return;
+    const currentSession = walletSession;
+    const prov = currentSession.provider;
+    if (!prov?.on) return;
+
+    const onAccountsChanged = async (accounts: unknown) => {
+      const list = Array.isArray(accounts) ? (accounts as string[]) : [];
+      if (!list.length) {
+        setWalletSession(null);
+        setHlAccount(null);
+        setChainBalances(null);
+        return;
+      }
+      const nextAddr = list[0] as Address;
+      if (nextAddr.toLowerCase() === currentSession.address.toLowerCase()) return;
+      const { createWalletClient, custom } = await import("viem");
+      const { arbitrum } = await import("viem/chains");
+      const nextSession: ConnectedWalletSession = {
+        ...currentSession,
+        address: nextAddr,
+        walletClient: createWalletClient({
+          account: nextAddr,
+          chain: arbitrum,
+          transport: custom(prov as any),
+        }),
+      };
+      setWalletSession(nextSession);
+      const synced = await syncDbSession({
+        walletAddress: nextAddr,
+        guestId: getOrCreateGuestId(),
+      });
+      applySession(synced);
+      refreshAccountAndChains(nextAddr);
+      toast(`Switched wallet to ${shortAddr(nextAddr)}`);
+    };
+
+    const onDisconnect = () => {
+      setWalletSession(null);
+      setHlAccount(null);
+      setChainBalances(null);
+    };
+
+    prov.on("accountsChanged", onAccountsChanged);
+    prov.on("disconnect", onDisconnect);
+    return () => {
+      prov.removeListener?.("accountsChanged", onAccountsChanged);
+      prov.removeListener?.("disconnect", onDisconnect);
+    };
+  }, [walletSession, applySession, refreshAccountAndChains]);
 
   const pxDecimalsMap = useMemo(() => {
     const map: Record<string, number> = {};
     for (const m of markets) map[m.symbol] = m.pxDecimals;
     return map;
   }, [markets]);
-
-  const refreshAccountAndChains = useCallback(async (addr: Address) => {
-    const idxMap: Record<string, number> = {};
-    for (const m of marketsRef.current) idxMap[m.symbol] = m.hlAssetIndex;
-    const [hl, chains] = await Promise.all([
-      fetchRealHlAccount(addr, midsRef.current, idxMap).catch(() => null),
-      fetchUserChainBalances(addr).catch(() => null),
-    ]);
-    if (hl) setHlAccount(hl);
-    if (chains) setChainBalances(chains);
-  }, []);
 
   // Live 3-DEX wall scanner + auto-TP / auto-SL / auto-BE+ ratchet tick for PAPER snaps in SQLite DB
   const refreshWalls = useCallback(async () => {
@@ -169,7 +272,6 @@ export function App() {
         );
       }
 
-      // Tick open PAPER snaps against live mids and settle in SQLite DB!
       for (const pos of openSnapsRef.current) {
         if (pos.mode !== "PAPER" || pos.status !== "OPEN") continue;
         if (autoClosingIdsRef.current.has(pos.id)) continue;
@@ -243,25 +345,56 @@ export function App() {
     return () => window.clearInterval(id);
   }, [walletAddress, refreshAccountAndChains]);
 
-  // Wallet connect + seamless SQLite guest->wallet account merge
-  async function handleConnectWallet() {
+  async function finalizeWalletConnect(session: ConnectedWalletSession) {
+    setWalletSession(session);
+    setConnectModalOpen(false);
+    playSfx("pop", sfxOn);
+    const guestId = getOrCreateGuestId();
+    const ref = localStorage.getItem("snapperp_ref_by");
+    const synced = await syncDbSession({
+      walletAddress: session.address,
+      guestId,
+      referredBy: ref,
+    });
+    applySession(synced);
+    toast.success(`Connected ${session.walletName} (${shortAddr(session.address)})!`);
+    await Promise.all([refreshAccountAndChains(session.address), refreshGlobalTables()]);
+  }
+
+  async function handleSelectInjected(wallet?: DiscoveredWallet) {
     setBusyAction("connect");
     try {
-      const { address, walletClient: wc } = await connectEvmWallet();
-      setWalletAddress(address);
-      setWalletClient(wc);
-      playSfx("pop", sfxOn);
-      const guestId = getOrCreateGuestId();
-      const ref = localStorage.getItem("snapperp_ref_by");
-      const synced = await syncDbSession({ walletAddress: address, guestId, referredBy: ref });
-      applySession(synced);
-      toast.success(`Connected ${shortAddr(address)} · profile synced!`);
-      await Promise.all([refreshAccountAndChains(address), refreshGlobalTables()]);
+      const sess = await connectInjectedWallet(wallet);
+      await finalizeWalletConnect(sess);
     } catch (e: unknown) {
       toast.error((e as Error)?.message || "Wallet connection cancelled");
     } finally {
       setBusyAction(null);
     }
+  }
+
+  async function handleSelectWalletConnect() {
+    setBusyAction("connect");
+    try {
+      const sess = await connectWalletConnect();
+      await finalizeWalletConnect(sess);
+    } catch (e: unknown) {
+      toast.error((e as Error)?.message || "WalletConnect cancelled");
+    } finally {
+      setBusyAction(null);
+    }
+  }
+
+  async function handleDisconnectWallet() {
+    if (walletAddress) clearSessionAgent(walletAddress);
+    await disconnectWalletSession(walletSession);
+    setWalletSession(null);
+    setHlAccount(null);
+    setChainBalances(null);
+    setMode("PAPER");
+    const synced = await syncDbSession({ guestId: getOrCreateGuestId() });
+    applySession(synced);
+    toast("Wallet disconnected cleanly.");
   }
 
   async function handleSaveHandle(newHandle: string) {
@@ -278,14 +411,17 @@ export function App() {
   }
 
   async function handleEnableOneTap() {
-    if (!walletClient || !walletAddress) return handleConnectWallet();
+    if (!walletClient || !walletAddress) {
+      setConnectModalOpen(true);
+      return;
+    }
     setBusyAction("onetap");
     try {
       const needsBuilder = !hlAccount?.builderApproved;
       await enableOneTapTrading(walletClient, walletAddress, needsBuilder);
       playSfx("win", sfxOn);
       confetti({ particleCount: 65, spread: 70, origin: { y: 0.7 }, colors: CONFETTI_COLORS });
-      toast.success("1-Tap trading armed! Ted can now snap with zero popups.");
+      toast.success("1-Tap trading armed & saved across reloads!");
       await refreshAccountAndChains(walletAddress);
       setMode("LIVE");
     } catch (e: unknown) {
@@ -295,8 +431,29 @@ export function App() {
     }
   }
 
+  async function handleTransferSpotToPerp(amountUsd: number) {
+    if (!walletClient || !walletAddress) {
+      setConnectModalOpen(true);
+      return;
+    }
+    setBusyAction("spot2perp");
+    try {
+      await transferSpotToPerp(walletClient, amountUsd);
+      playSfx("win", sfxOn);
+      toast.success(`Moved $${amountUsd.toFixed(2)} USDC from Spot → Perps!`);
+      await refreshAccountAndChains(walletAddress);
+    } catch (e: unknown) {
+      toast.error((e as Error)?.message || "Spot-to-Perps transfer failed");
+    } finally {
+      setBusyAction(null);
+    }
+  }
+
   async function handleBindReferral() {
-    if (!walletClient) return handleConnectWallet();
+    if (!walletClient) {
+      setConnectModalOpen(true);
+      return;
+    }
     setBusyAction("ref");
     try {
       const code = localStorage.getItem("snapperp_ref_by") || DEFAULT_REFERRAL_CODE;
@@ -315,10 +472,14 @@ export function App() {
     amountUsd: number,
     destination: "lighter" | "hyperliquid"
   ) {
-    if (!walletAddress) return handleConnectWallet();
+    if (!walletAddress || !walletSession?.provider) {
+      setConnectModalOpen(true);
+      return;
+    }
     setBusyAction("deposit");
     try {
       const { txHash, feeUsd } = await depositUsdcToLighterViaRelay(
+        walletSession.provider,
         walletAddress,
         originChain,
         amountUsd,
@@ -328,7 +489,7 @@ export function App() {
       toast.success(
         `Deposited $${amountUsd} → ${destination === "lighter" ? "Lighter" : "Hyperliquid"} (~$${feeUsd} fee) · tx ${txHash.slice(0, 8)}…`
       );
-      setTimeout(() => refreshAccountAndChains(walletAddress), 4000);
+      setTimeout(() => refreshAccountAndChains(walletAddress), 5000);
     } catch (e: unknown) {
       toast.error((e as Error)?.message || "Relay deposit failed");
     } finally {
@@ -337,10 +498,18 @@ export function App() {
   }
 
   async function handleDepositHlArb(amountUsd: number) {
-    if (!walletClient || !walletAddress) return handleConnectWallet();
+    if (!walletClient || !walletAddress || !walletSession?.provider) {
+      setConnectModalOpen(true);
+      return;
+    }
     setBusyAction("deposit");
     try {
-      const hash = await depositUsdcToHyperliquid(walletClient, walletAddress, amountUsd);
+      const hash = await depositUsdcToHyperliquid(
+        walletSession.provider,
+        walletClient,
+        walletAddress,
+        amountUsd
+      );
       playSfx("win", sfxOn);
       toast.success(`Sent $${amountUsd} to Hyperliquid Bridge2 · tx ${hash.slice(0, 8)}…`);
       setTimeout(() => refreshAccountAndChains(walletAddress), 5000);
@@ -352,7 +521,10 @@ export function App() {
   }
 
   async function handleWithdrawHl(amountUsd: number) {
-    if (!walletClient || !walletAddress) return handleConnectWallet();
+    if (!walletClient || !walletAddress) {
+      setConnectModalOpen(true);
+      return;
+    }
     setBusyAction("withdraw");
     try {
       await withdrawUsdcFromHyperliquid(walletClient, walletAddress, amountUsd);
@@ -408,17 +580,17 @@ export function App() {
         setTab("live");
       } else {
         if (!walletClient || !walletAddress) {
-          toast("Connect your wallet in Wallet tab to trade real USDC!");
-          setTab("wallet");
+          toast("Connect your wallet to trade real USDC!");
+          setConnectModalOpen(true);
           return;
         }
-        if ((hlAccount?.accountValue ?? 0) < 2) {
-          toast("Fund your Hyperliquid USDC balance first (or switch to Practice)!");
+        if ((hlAccount?.accountValue ?? 0) < 1.5) {
+          toast("Fund your Hyperliquid balance first (or switch to Practice)!");
           setTab("wallet");
           return;
         }
         if (!hlAccount?.oneTapEnabled) {
-          toast("Enable 1-Tap Scalping first so Ted can fire instant brackets!");
+          toast("Sync 1-Tap Scalping in Wallet tab so Ted can fire instant brackets!");
           setTab("wallet");
           return;
         }
@@ -506,7 +678,6 @@ export function App() {
     setBusyAction(`close-${pos.coin}`);
     try {
       await closeRealHlPosition(walletClient, walletAddress, pos, pxDecimalsMap[pos.coin] ?? 2);
-      // Record close in SQLite DB if matching live snap exists
       const matching = openSnaps.find((s) => s.mode === "LIVE" && s.symbol === pos.coin);
       if (matching) {
         const closed = await closeDbSnap(matching.id, mids[pos.coin] || pos.markPx, "MANUAL", pos.uPnL);
@@ -529,7 +700,6 @@ export function App() {
   const liveCount = mode === "PAPER" ? paperOpens.length : hlAccount?.positions.length || 0;
   const winsCount = closedSnaps.filter((t) => t.pnlUsd > 0).length;
 
-  // Active market & computed plan for the Desktop Right-Pane Live Candle Chart!
   const activeMarket = useMemo(() => {
     const found = markets.find((m) => m.symbol === selectedSymbol) || markets[0] || null;
     if (!found) return null;
@@ -539,8 +709,12 @@ export function App() {
 
   const activeChartPlan = useMemo(() => {
     if (!activeMarket) return null;
-    return buildScalpPlan(activeMarket, riskUsd);
-  }, [activeMarket, riskUsd]);
+    const maxCap =
+      mode === "LIVE" && hlAccount?.accountValue
+        ? Math.max(12, hlAccount.accountValue * Math.min(activeMarket.maxLeverage || 10, 8) * 0.85)
+        : undefined;
+    return buildScalpPlan(activeMarket, riskUsd, maxCap);
+  }, [activeMarket, riskUsd, mode, hlAccount?.accountValue]);
 
   const headerMood: TeddyMood =
     liveCount > 0
@@ -581,7 +755,7 @@ export function App() {
                 <div className="text-[11.5px] text-muted font-extrabold mt-0.5">
                   {mode === "PAPER"
                     ? `${dbUser?.handle || "Practice"} · $${(dbUser?.paperCash ?? 1000).toFixed(0)} play USDC`
-                    : `${dbUser?.handle || "Live"} · Hyperliquid L1`}
+                    : `${dbUser?.handle || "Live"} · HL $${(hlAccount?.accountValue ?? 0).toFixed(2)}`}
                 </div>
               </div>
             </div>
@@ -626,7 +800,9 @@ export function App() {
               title="Tap to switch Practice / Real USDC"
             >
               <Drop />
-              {mode === "LIVE" ? "Hyperliquid L1" : "Practice $1k"}
+              {mode === "LIVE"
+                ? `HL $${(hlAccount?.accountValue ?? 0).toFixed(2)}`
+                : "Practice $1k"}
             </button>
 
             {walletAddress ? (
@@ -635,7 +811,7 @@ export function App() {
               </button>
             ) : (
               <button
-                onClick={handleConnectWallet}
+                onClick={() => setConnectModalOpen(true)}
                 disabled={busyAction === "connect"}
                 className="chip bg-white press"
               >
@@ -651,7 +827,6 @@ export function App() {
 
         {/* Responsive 2-Column Desktop Studio / Single-Column Mobile App */}
         <main className="lg:grid lg:grid-cols-[420px_minmax(0,1fr)] lg:gap-6 lg:items-start lg:pt-2">
-          {/* LEFT COLUMN (Full app on mobile; Interactive Card / Guard / Receipts / Wallet on Desktop) */}
           <section className="min-w-0">
             {(tab === "cards" || tab === "tables") && (
               <>
@@ -663,6 +838,7 @@ export function App() {
                     mids={mids}
                     loading={loadingWalls}
                     mode={mode}
+                    liveAccountValue={hlAccount?.accountValue}
                     riskUsd={riskUsd}
                     setRiskUsd={setRiskUsd}
                     busy={busySnap}
@@ -738,12 +914,15 @@ export function App() {
                 user={dbUser}
                 closedSnaps={closedSnaps}
                 walletAddress={walletAddress}
+                walletName={walletSession?.walletName ?? null}
                 hlAccount={hlAccount}
                 chainBalances={chainBalances}
                 busyAction={busyAction}
                 onSaveHandle={handleSaveHandle}
-                onConnectWallet={handleConnectWallet}
+                onOpenConnectModal={() => setConnectModalOpen(true)}
+                onDisconnectWallet={handleDisconnectWallet}
                 onEnableOneTap={handleEnableOneTap}
+                onTransferSpotToPerp={handleTransferSpotToPerp}
                 onBindReferral={handleBindReferral}
                 onDepositRelay={handleDepositRelay}
                 onDepositHlArb={handleDepositHlArb}
@@ -767,7 +946,6 @@ export function App() {
             )}
           </section>
 
-          {/* RIGHT COLUMN (Desktop Studio: Big Live Candle Chart + Trading Tables!) */}
           <aside className="hidden lg:flex flex-col gap-4 min-w-0 pt-2">
             {activeMarket && activeChartPlan && (
               <CandleChart
@@ -808,6 +986,15 @@ export function App() {
         </main>
 
         <BottomNav tab={tab} setTab={setTab} liveCount={liveCount} winsCount={winsCount} />
+
+        <WalletConnectModal
+          open={connectModalOpen}
+          onClose={() => setConnectModalOpen(false)}
+          discoveredWallets={discoveredWallets}
+          busy={busyAction === "connect"}
+          onSelectInjected={handleSelectInjected}
+          onSelectWalletConnect={handleSelectWalletConnect}
+        />
 
         <Toaster
           position="top-center"

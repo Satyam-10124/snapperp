@@ -7,7 +7,7 @@ import CandleChart from "./CandleChart";
 import { Bolt, Stat, fmtPx } from "./Bits";
 import Teddy from "./Teddy";
 
-const RISK_CHIPS = [2, 5, 10, 25];
+const RISK_CHIPS = [1, 2, 5, 10];
 
 function tedCommentary(m: MarketWallSnapshot): string {
   const abs = Math.abs(m.compositeWallPct);
@@ -28,6 +28,7 @@ export default function SwipeCardDeck({
   mids,
   loading,
   mode,
+  liveAccountValue,
   riskUsd,
   setRiskUsd,
   busy,
@@ -41,6 +42,7 @@ export default function SwipeCardDeck({
   mids: Record<string, number>;
   loading: boolean;
   mode: "PAPER" | "LIVE";
+  liveAccountValue?: number;
   riskUsd: number;
   setRiskUsd: (r: number) => void;
   busy: boolean;
@@ -84,7 +86,11 @@ export default function SwipeCardDeck({
   const market = markets[safeIdx];
   const liveMid = mids[market.symbol] || market.livePx;
   const liveMarket = { ...market, livePx: liveMid };
-  const plan = buildScalpPlan(liveMarket, riskUsd);
+  const maxNotionalCap =
+    mode === "LIVE" && liveAccountValue && liveAccountValue > 0
+      ? Math.max(12, liveAccountValue * Math.min(market.maxLeverage || 10, 8) * 0.85)
+      : undefined;
+  const plan = buildScalpPlan(liveMarket, riskUsd, maxNotionalCap);
   const isLong = market.side === "LONG";
 
   const skip = () => {

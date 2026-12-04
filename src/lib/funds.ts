@@ -1,5 +1,6 @@
 import { createPublicClient, encodeFunctionData, formatUnits, http, parseUnits, type Address, type WalletClient } from "viem";
 import { arbitrum, base } from "viem/chains";
+import type { Eip1193Provider } from "./wallet";
 
 // Official non-custodial protocol contracts (users deposit strictly into their own accounts)
 export const ARB_USDC: Address = "0xaf88d065e77c8cC2239327C5EDb3A432268e5831";
@@ -61,25 +62,50 @@ export async function fetchUserChainBalances(address: Address): Promise<UserChai
   };
 }
 
-async function ensureChain(chainIdHex: string): Promise<void> {
-  if (!window.ethereum) throw new Error("No wallet detected.");
-  await window.ethereum.request({
-    method: "wallet_switchEthereumChain",
-    params: [{ chainId: chainIdHex }],
-  });
+async function ensureChain(provider: Eip1193Provider, chainIdHex: string): Promise<void> {
+  try {
+    await provider.request({
+      method: "wallet_switchEthereumChain",
+      params: [{ chainId: chainIdHex }],
+    });
+  } catch (err: any) {
+    // 4902 = chain not added yet on mobile wallet -> add Base or Arbitrum cleanly
+    if (err?.code === 4902) {
+      const chainParams =
+        chainIdHex === "0x2105"
+          ? {
+              chainId: "0x2105",
+              chainName: "Base",
+              nativeCurrency: { name: "ETH", symbol: "ETH", decimals: 18 },
+              rpcUrls: ["https://mainnet.base.org"],
+              blockExplorerUrls: ["https://basescan.org"],
+            }
+          : {
+              chainId: "0xa4b1",
+              chainName: "Arbitrum One",
+              nativeCurrency: { name: "ETH", symbol: "ETH", decimals: 18 },
+              rpcUrls: ["https://arb1.arbitrum.io/rpc"],
+              blockExplorerUrls: ["https://arbiscan.io"],
+            };
+      await provider.request({ method: "wallet_addEthereumChain", params: [chainParams] });
+      return;
+    }
+    throw err;
+  }
 }
 
 /**
  * Direct non-custodial USDC deposit from user's own Arbitrum wallet into official Hyperliquid Bridge2.
- * Minimum $5 USDC per Hyperliquid protocol rules. Zero SnapPerp deposit fee.
+ * Works via BOTH Injected browser wallets AND WalletConnect v2 on smartphones!
  */
 export async function depositUsdcToHyperliquid(
+  provider: Eip1193Provider,
   walletClient: WalletClient,
   userAddress: Address,
   amountUsd: number
 ): Promise<string> {
   if (amountUsd < 5) throw new Error("Hyperliquid Bridge2 minimum deposit is $5 USDC.");
-  await ensureChain("0xa4b1"); // Arbitrum One (42161)
+  await ensureChain(provider, "0xa4b1");
   const amount = parseUnits(amountUsd.toFixed(6), 6);
   const data = encodeFunctionData({
     abi: ERC20_ABI,
@@ -96,19 +122,20 @@ export async function depositUsdcToHyperliquid(
 }
 
 /**
- * Real Relay Bridge deposit into user's own Lighter L2 account (0% protocol deposit fee, ~$0.03 gas).
+ * Real Relay Bridge deposit into user's own Lighter L2 or Hyperliquid account.
+ * Uses active EIP-1193 provider so it works seamlessly on BOTH smartphones (WalletConnect) & desktops!
  */
 export async function depositUsdcToLighterViaRelay(
+  provider: Eip1193Provider,
   userAddress: Address,
   originChain: "base" | "arbitrum",
   amountUsd: number,
   destination: "lighter" | "hyperliquid" = "lighter"
 ): Promise<{ txHash: string; feeUsd: string }> {
-  if (!window.ethereum) throw new Error("No wallet detected.");
   if (amountUsd < 2) throw new Error("Minimum bridge deposit is $2 USDC.");
   const originChainId = originChain === "base" ? 8453 : 42161;
   const chainHex = originChain === "base" ? "0x2105" : "0xa4b1";
-  await ensureChain(chainHex);
+  await ensureChain(provider, chainHex);
 
   const quoteRes = await fetch("/api/relay-quote", {
     method: "POST",
@@ -127,7 +154,7 @@ export async function depositUsdcToLighterViaRelay(
     for (const item of step.items || []) {
       const tx = item?.data;
       if (!tx?.to) continue;
-      lastHash = (await window.ethereum.request({
+      lastHash = (await provider.request({
         method: "eth_sendTransaction",
         params: [
           {

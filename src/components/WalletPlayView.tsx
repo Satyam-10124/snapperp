@@ -12,6 +12,8 @@ import {
   Pencil,
   Check,
   Users,
+  LogOut,
+  ArrowRightLeft,
 } from "lucide-react";
 import { getLevelInfo } from "../lib/paper-engine";
 import type { DbSnapRecord, DbUserProfile } from "../lib/api";
@@ -33,12 +35,15 @@ export default function WalletPlayView({
   user,
   closedSnaps,
   walletAddress,
+  walletName,
   hlAccount,
   chainBalances,
   busyAction,
   onSaveHandle,
-  onConnectWallet,
+  onOpenConnectModal,
+  onDisconnectWallet,
   onEnableOneTap,
+  onTransferSpotToPerp,
   onBindReferral,
   onDepositRelay,
   onDepositHlArb,
@@ -52,12 +57,15 @@ export default function WalletPlayView({
   user: DbUserProfile | null;
   closedSnaps: DbSnapRecord[];
   walletAddress: string | null;
+  walletName: string | null;
   hlAccount: LiveHlAccountState | null;
   chainBalances: UserChainBalances | null;
   busyAction: string | null;
   onSaveHandle: (newHandle: string) => Promise<void>;
-  onConnectWallet: () => Promise<void>;
+  onOpenConnectModal: () => void;
+  onDisconnectWallet: () => Promise<void>;
   onEnableOneTap: () => Promise<void>;
+  onTransferSpotToPerp: (amountUsd: number) => Promise<void>;
   onBindReferral: () => Promise<void>;
   onDepositRelay: (chain: "base" | "arbitrum", amountUsd: number, dest: "lighter" | "hyperliquid") => Promise<void>;
   onDepositHlArb: (amountUsd: number) => Promise<void>;
@@ -98,7 +106,8 @@ export default function WalletPlayView({
   async function handleDeposit() {
     if (!walletAddress) {
       toast("Connect your wallet first!");
-      return onConnectWallet();
+      onOpenConnectModal();
+      return;
     }
     if (destVenue === "hyperliquid" && sourceChain === "arbitrum" && parsedAmount >= 5) {
       return onDepositHlArb(parsedAmount);
@@ -107,7 +116,10 @@ export default function WalletPlayView({
   }
 
   async function handleWithdraw() {
-    if (!walletAddress) return onConnectWallet();
+    if (!walletAddress) {
+      onOpenConnectModal();
+      return;
+    }
     return onWithdrawHl(parsedAmount);
   }
 
@@ -267,13 +279,16 @@ export default function WalletPlayView({
 
       {/* Real Non-Custodial Wallet & 1-Tap Execution Card */}
       <div className="w-full bg-white rounded-[24px] sticker p-4 flex flex-col gap-3">
-        <div className="flex items-center justify-between">
+        <div className="flex items-center justify-between gap-2">
           <div className="font-display font-bold text-[17px] flex items-center gap-1.5">
             <Wallet className="w-4 h-4" /> Your Wallet
           </div>
           {walletAddress ? (
             <div className="flex items-center gap-1.5">
-              <span className="chip bg-aqua font-mono text-[11px]">{shortAddr(walletAddress)}</span>
+              <span className="chip bg-aqua font-mono text-[10.5px]">
+                {walletName ? `${walletName} · ` : ""}
+                {shortAddr(walletAddress)}
+              </span>
               <button
                 onClick={onRefreshBalances}
                 className="w-7 h-7 rounded-full border-2 border-ink bg-ground flex items-center justify-center press"
@@ -281,31 +296,50 @@ export default function WalletPlayView({
               >
                 <RefreshCw className="w-3.5 h-3.5" />
               </button>
+              <button
+                onClick={onDisconnectWallet}
+                className="w-7 h-7 rounded-full border-2 border-ink bg-short-tint text-short-ink flex items-center justify-center press"
+                title="Disconnect wallet"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+              </button>
             </div>
           ) : (
-            <span className="text-[11px] font-extrabold text-muted">100% non-custodial</span>
+            <span className="text-[11px] font-extrabold text-muted">Desktop + Mobile WC</span>
           )}
         </div>
 
         {!walletAddress ? (
           <button
-            onClick={onConnectWallet}
+            onClick={onOpenConnectModal}
             disabled={busyAction === "connect"}
             className="h-13 py-3 rounded-[18px] bg-aqua sticker press font-display font-bold text-base inline-flex items-center justify-center gap-2"
           >
             <Wallet className="w-4 h-4" />
-            {busyAction === "connect" ? "Opening wallet…" : "Connect MetaMask / Rabby / Phantom"}
+            {busyAction === "connect" ? "Connecting…" : "Connect Wallet / WalletConnect"}
           </button>
         ) : (
           <>
             <div className="grid grid-cols-2 gap-2">
               <div className="bg-ground rounded-2xl p-2.5 border-2 border-ink/15">
-                <div className="text-[10.5px] font-extrabold text-muted">Hyperliquid Perps</div>
+                <div className="flex items-center justify-between gap-1">
+                  <span className="text-[10.5px] font-extrabold text-muted">
+                    Hyperliquid {hlAccount?.isUnified ? "Unified" : "Perps"}
+                  </span>
+                  {hlAccount?.isUnified && (
+                    <span className="text-[9px] font-black px-1.5 py-0.5 rounded-full bg-aqua border border-ink">
+                      UNIFIED
+                    </span>
+                  )}
+                </div>
                 <div className="font-display font-bold text-lg">
                   ${(hlAccount?.accountValue ?? 0).toFixed(2)}
                 </div>
                 <div className="text-[10.5px] font-bold text-muted">
                   Free ${(hlAccount?.withdrawable ?? 0).toFixed(2)}
+                  {!hlAccount?.isUnified && (hlAccount?.spotUsdcAvailable ?? 0) > 0
+                    ? ` · Spot $${hlAccount!.spotUsdcAvailable.toFixed(2)}`
+                    : ""}
                 </div>
               </div>
 
@@ -336,11 +370,25 @@ export default function WalletPlayView({
               </div>
             </div>
 
+            {/* If classic (non-unified) Hyperliquid account has Spot USDC, offer 1-tap Spot->Perps transfer */}
+            {hlAccount && !hlAccount.isUnified && hlAccount.spotUsdcAvailable >= 0.5 && (
+              <button
+                onClick={() => onTransferSpotToPerp(hlAccount.spotUsdcAvailable)}
+                disabled={busyAction === "spot2perp"}
+                className="h-10 rounded-[14px] bg-ice border-2 border-ink text-xs font-extrabold press inline-flex items-center justify-center gap-1.5"
+              >
+                <ArrowRightLeft className="w-3.5 h-3.5" />
+                {busyAction === "spot2perp"
+                  ? "Moving USDC…"
+                  : `Move $${hlAccount.spotUsdcAvailable.toFixed(2)} Spot USDC → Perps Margin`}
+              </button>
+            )}
+
             <div className="flex flex-col gap-2">
               {hlAccount?.oneTapEnabled && hlAccount?.builderApproved ? (
                 <div className="bg-long-tint rounded-2xl border-2 border-ink px-3 py-2.5 flex items-center justify-between text-xs font-extrabold text-long-ink">
                   <span className="inline-flex items-center gap-1.5">
-                    <CheckCircle2 className="w-4 h-4" /> 1-Tap Trading Armed
+                    <CheckCircle2 className="w-4 h-4" /> 1-Tap Trading Armed (Saved!)
                   </span>
                   <button
                     onClick={() => {
@@ -359,7 +407,11 @@ export default function WalletPlayView({
                   className="h-12 rounded-[16px] bg-lemon sticker press font-display font-bold text-[15px] inline-flex items-center justify-center gap-1.5"
                 >
                   <Zap className="w-4 h-4" />
-                  {busyAction === "onetap" ? "Confirm in wallet…" : "Enable 1-Tap Scalping (Trading-only)"}
+                  {busyAction === "onetap"
+                    ? "Confirm in wallet…"
+                    : hlAccount?.onChainAgentActive
+                      ? "Sync 1-Tap Key on This Device"
+                      : "Enable 1-Tap Scalping (Trading-only)"}
                 </button>
               )}
 
