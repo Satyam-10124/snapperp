@@ -1,22 +1,20 @@
-# SnapPerp — The Duolingo for Perp Scalping
+# SnapPerp — Cute 1-Tap Perp Scalper
 
-> **Cute, chill, spatial frosted-glass Web3 perp scalper powered by live 3-DEX orderbook walls (Binance + Hyperliquid + Lighter), 1-tap non-custodial Hyperliquid L1 bracket execution, Builder Code monetization, and shareable PnL receipt cards.**
+> **Live at [snapperp.tech](https://snapperp.tech) — Neo-cute Web3 sticker perp scalper with swipeable 3-DEX order-book wall cards (Binance + Hyperliquid + Lighter), instant `$1,000` play-money practice, 1-tap non-custodial Hyperliquid L1 execution, `$0`-fee Lighter Relay deposits, and shareable PnL win receipts.**
 
-![License](https://img.shields.io/badge/license-MIT-096852)
-![Stack](https://img.shields.io/badge/React%2018-TypeScript%20%7C%20Tailwind%20%7C%20shadcn%20%7C%20GSAP-261e1b)
-![DEX](https://img.shields.io/badge/Hyperliquid%20L1-Builder%20Codes%20%2B%20Referrals-096852)
+![License](https://img.shields.io/badge/license-MIT-146b4c)
+![Stack](https://img.shields.io/badge/React%2018-TypeScript%20%7C%20Tailwind%20%7C%20Motion%20%7C%20viem-16122b)
+![DEX](https://img.shields.io/badge/Hyperliquid%20L1%20%2B%20Lighter%20L2-Non--Custodial-3ddc97)
 
-## Why SnapPerp?
-Traditional perp DEX interfaces look like intimidating 1998 Bloomberg cockpits — and retail scalpers constantly blow up by mixing small take-profits with wide stops.
-
-**SnapPerp turns orderbook microstructure into cute, chill 1-tap opportunity cards:**
-- **Live 3-DEX Wall Engine:** Aggregates live bid/ask walls and 5m taker flow across **Binance Futures**, **Hyperliquid L2**, and **Lighter L2** every 6 seconds.
-- **Strict 2.05R True-Scalp Geometry:** Pick a simple risk chip (`$1` · `$2` · `$5` · `$10` max loss) — SnapPerp auto-computes exact `szDecimals`-rounded size, tight scalp SL, and asymmetric `2.05R` TP.
-- **Instant `$1,000` Paper-Scalp Onboarding:** Zero wallet needed to try! Live Hyperliquid prices tick every 6s with auto-SL, auto-TP, and automatic Breakeven+ ratchet, plus Duolingo-style Streaks (`🔥`), XP levels, and an **Anti-Tilt Shield** that automatically scales risk back to `$1` after any loss.
-- **100% Real Non-Custodial Hyperliquid L1 Execution:** Connect MetaMask / Rabby / Phantom EVM (`viem` + `@nktkas/hyperliquid`) to fire atomic `normalTpsl` bracket orders (market entry + native exchange SL/TP) with **1-tap L1 Breakeven+ ratchet** and **1-tap Market Close**.
-- **Built-In Monetization (Zero Custody Risk):**
-  - Native **Hyperliquid Builder Codes (`approveBuilderFee`)** stream `1–5 bps` in on-chain USDC directly to your treasury wallet on every live scalp.
-  - Native **Hyperliquid Referral Binding (`setReferrer`)** + personal viral referral URLs (`?ref=CODE`) baked into every **1-Tap Frosted-Glass PnL Receipt PNG** for X / Telegram sharing.
+## What's Inside (`v2.0.0`)
+- **Neo-Cute Sticker Swipe Deck (`Cards`):** Drag right to **Snap**, drag left to **Skip**! Powered by `motion/react`, reactive Ted mascot moods, Web Audio pops/chimes, and `canvas-confetti` bursts.
+- **Live 3-DEX Order-Book Tug-of-War:** Server-side `/api/walls` aggregates real-time bid/ask walls and 5m taker flow across **Binance Futures**, **Hyperliquid L2**, and **Lighter L2** across 8 liquid perps (`BTC`, `ETH`, `SOL`, `HYPE`, `ZEC`, `SUI`, `AAVE`, `AVAX`).
+- **Ted's Guarding Room (`Live`):** Live ticking PnL with a **3-Rung Profit Ratchet Ladder** (`Cut risk` → `Lock BE+` → `Trail profit`) and 1-tap `Lock BE+` / `Close Now` on both Practice and real Hyperliquid L1 positions.
+- **Viral Win Receipt Studio (`Wins`):** Dark-ink showcase with `3×` retina PNG export (`html-to-image`), native share, and 1-tap posting to **X**, **Telegram**, and **Farcaster** with personal referral links (`/?ref=CODE`).
+- **Non-Custodial Wallet & Funding Hub (`Wallet`):**
+  - Instant **$1,000 Practice Mode** + Daily 3-Win Challenge + XP Levels (`Paper Cub → HyperWhale`).
+  - **1-Tap Zero-Popup Session Agent** (`approveAgent` — trading-only ephemeral key stored strictly in browser `sessionStorage`, can never withdraw) + native **Hyperliquid Builder Codes** (`3 bps`) & **Referral Binding**.
+  - Built-in non-custodial **Deposit & Withdraw**: Base/Arbitrum USDC → **Lighter L2** (`$0` deposit fee, `~$0.02` Relay) or **Hyperliquid Perps**, plus direct `withdraw3` back to Arbitrum.
 
 ## Quick Start
 
@@ -28,38 +26,20 @@ npm install
 npm run dev
 ```
 
-### Configure Builder Code Revenue (`.env`)
+### Environment Variables (`.env`)
 ```env
 VITE_BUILDER_ADDRESS=0xYourPublicTreasuryWalletAddress
 VITE_BUILDER_FEE_BPS=3
 VITE_HL_REFERRAL_CODE=SNAPPERP
 VITE_LIGHTER_REF_URL=https://app.lighter.xyz
-VITE_APP_URL=https://snapperp.xyz
+VITE_APP_URL=https://snapperp.tech
 ```
-*(Only public wallet addresses belong in `.env` — **never** place private keys in frontend env vars!)*
+*(Only public addresses belong in `.env` — **never** place private keys in frontend env vars.)*
 
-### Production Build & Live Server (Includes Lighter L2 CORS Proxy)
+### Production Build & Server
 ```bash
 npm run build
 PORT=8790 npm run serve
-```
-
-## Project Structure (shadcn + Tailwind + TypeScript)
-```text
-snapperp/
-├── components.json                  # shadcn CLI config (@/components/ui)
-├── server.mjs                       # Production SPA server + /api/lighter-books proxy
-├── src/
-│   ├── components/ui/
-│   │   └── glassy-dashboard.tsx     # Spatial frosted-glass UI + GSAP + 4-view dock
-│   ├── lib/
-│   │   ├── wall-scanner.ts          # Live Binance + Hyperliquid + Lighter 3-DEX wall engine
-│   │   ├── hyperliquid.ts           # Real viem + @nktkas/hyperliquid L1 + Builder Codes
-│   │   ├── paper-engine.ts          # Instant $1,000 paper scalper + Streaks/XP/Anti-Tilt
-│   │   ├── receipt-card.ts          # 1080x1350 Canvas PnL Receipt PNG + X share
-│   │   └── utils.ts                 # shadcn cn() utility
-│   ├── App.tsx
-│   └── main.tsx
 ```
 
 ## License
