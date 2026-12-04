@@ -1182,8 +1182,8 @@ export function GlassyDashboard({
                           <div className="gd-input-row">
                             <input
                               type="number"
-                              min={5}
-                              step={5}
+                              min={2}
+                              step={1}
                               className="gd-money-input"
                               value={lighterAmt}
                               onChange={(e) => setLighterAmt(e.target.value)}
@@ -1200,7 +1200,7 @@ export function GlassyDashboard({
                           </div>
 
                           <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-                            {["10", "25", "50", "100"].map((v) => (
+                            {["4", "10", "25", "50", "100"].map((v) => (
                               <button key={v} type="button" className="gd-secondary" style={{ minBlockSize: 30, padding: "2px 11px" }} onClick={() => setLighterAmt(v)}>
                                 ${v}
                               </button>

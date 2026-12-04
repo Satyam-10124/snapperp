@@ -101,10 +101,11 @@ export async function depositUsdcToHyperliquid(
 export async function depositUsdcToLighterViaRelay(
   userAddress: Address,
   originChain: "base" | "arbitrum",
-  amountUsd: number
+  amountUsd: number,
+  destination: "lighter" | "hyperliquid" = "lighter"
 ): Promise<{ txHash: string; feeUsd: string }> {
   if (!window.ethereum) throw new Error("No wallet detected.");
-  if (amountUsd < 5) throw new Error("Minimum bridge deposit is $5 USDC.");
+  if (amountUsd < 2) throw new Error("Minimum bridge deposit is $2 USDC.");
   const originChainId = originChain === "base" ? 8453 : 42161;
   const chainHex = originChain === "base" ? "0x2105" : "0xa4b1";
   await ensureChain(chainHex);
@@ -112,11 +113,11 @@ export async function depositUsdcToLighterViaRelay(
   const quoteRes = await fetch("/api/relay-quote", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ user: userAddress, originChainId, amountUsd }),
+    body: JSON.stringify({ user: userAddress, originChainId, amountUsd, destination }),
   });
   const quote = await quoteRes.json();
   if (!quoteRes.ok || !quote?.steps?.length) {
-    throw new Error(quote?.message || quote?.error || "Relay quote unavailable right now — use Official Lighter Bridge.");
+    throw new Error(quote?.error || quote?.message || "Relay quote unavailable right now.");
   }
 
   const feeUsd = quote?.fees?.relayer?.amountUsd || quote?.fees?.gas?.amountUsd || "0.03";

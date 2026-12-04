@@ -198,11 +198,19 @@ export default function App() {
     if (!walletClientRef.current || !walletAddress) return;
     setWalletBusy(true);
     try {
-      const tx = await depositUsdcToHyperliquid(walletClientRef.current, walletAddress, amountUsd);
-      setBanner({
-        tone: "teal",
-        text: `Deposited $${amountUsd} Arbitrum USDC → Hyperliquid Bridge2! Credits in <60s (TX ${tx.slice(0, 10)}...)`,
-      });
+      if ((chainBalances?.arbUsdc ?? 0) < amountUsd && (chainBalances?.baseUsdc ?? 0) >= amountUsd) {
+        const { txHash, feeUsd } = await depositUsdcToLighterViaRelay(walletAddress, "base", amountUsd, "hyperliquid");
+        setBanner({
+          tone: "teal",
+          text: `Bridged $${amountUsd} Base USDC → Hyperliquid Perps L1! (~$${feeUsd} relayer · TX ${txHash.slice(0, 10)}...)`,
+        });
+      } else {
+        const tx = await depositUsdcToHyperliquid(walletClientRef.current, walletAddress, amountUsd);
+        setBanner({
+          tone: "teal",
+          text: `Deposited $${amountUsd} Arbitrum USDC → Hyperliquid Bridge2! Credits in <60s (TX ${tx.slice(0, 10)}...)`,
+        });
+      }
       refreshAll();
     } catch (e: any) {
       setBanner({ tone: "coral", text: e?.message || "Deposit cancelled." });

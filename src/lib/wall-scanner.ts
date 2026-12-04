@@ -93,6 +93,19 @@ export async function fetchLiveWallSnapshots(): Promise<{
   markets: MarketWallSnapshot[];
   mids: Record<string, number>;
 }> {
+  // Primary: fast unified server-side 3-DEX aggregator (zero CORS, zero Binance geo-blocks, all 8 Lighter books!)
+  try {
+    const serverRes = await fetch("/api/walls");
+    if (serverRes.ok) {
+      const json = await serverRes.json();
+      if (Array.isArray(json?.markets) && json.markets.length > 0) {
+        return json;
+      }
+    }
+  } catch {
+    // fallback to direct browser fetch when deployed as static site
+  }
+
   const [hlMetaRes, ltBooksRes] = await Promise.all([
     fetch("https://api.hyperliquid.xyz/info", {
       method: "POST",
