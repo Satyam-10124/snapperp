@@ -1,7 +1,54 @@
 import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
+
+const execFileAsync = promisify(execFile);
+
+function resolveLighterPython() {
+  for (const c of [
+    process.env.LIGHTER_PYTHON_BIN,
+    "/root/lighter-venv/bin/python3",
+    "/root/oracle-hl/lighter-venv/bin/python3",
+    "python3",
+  ]) {
+    if (c && (c === "python3" || fs.existsSync(c))) return c;
+  }
+  return "python3";
+}
+
+let lighterBooksMetaCache = null;
+let lighterBooksMetaAt = 0;
+
+async function getLighterMarketMeta(symbol) {
+  if (!lighterBooksMetaCache || Date.now() - lighterBooksMetaAt > 60_000) {
+    const r = await fetch(`${LIGHTER_REST}/api/v1/orderBooks`);
+    if (r.ok) {
+      const j = await r.json();
+      lighterBooksMetaCache = j.order_books || [];
+      lighterBooksMetaAt = Date.now();
+    }
+  }
+  const mkt = (lighterBooksMetaCache || []).find(
+    (b) => b.symbol === symbol && b.market_type === "perp" && b.status === "active"
+  );
+  if (!mkt) throw new Error(`${symbol}-PERP not active on Lighter`);
+  return mkt;
+}
+
+function validateLighterAuth(body) {
+  const accIdx = Number(body.accountIndex);
+  const keyIdx = Number(body.apiKeyIndex);
+  const pk = String(body.apiPrivateKey || "").trim().replace(/^0x/i, "");
+  if (!Number.isInteger(accIdx) || accIdx <= 0) throw new Error("Valid Lighter accountIndex required.");
+  if (!Number.isInteger(keyIdx) || keyIdx < 3 || keyIdx > 254) {
+    throw new Error("Only Trading-Only API keys (index 3–254) are allowed.");
+  }
+  if (!/^[a-fA-F0-9]{64,80}$/.test(pk)) throw new Error("Valid Lighter API private key hex required.");
+  return { accIdx, keyIdx, pk };
+}
 import {
   closeSnap,
   createSnap,
@@ -368,7 +415,8 @@ const server = http.createServer(async (req, res) => {
 
     if (url.pathname === "/api/snaps/recent") {
       const limit = Number(url.searchParams.get("limit") || 30);
-      return sendJson(res, 200, { snaps: getRecentGlobalSnaps(limit) });
+      const mode = url.searchParams.get("mode");
+      return sendJson(res, 200, { snaps: getRecentGlobalSnaps(limit, mode) });
     }
 
     if (url.pathname.startsWith("/api/snaps/") && req.method === "PATCH") {
@@ -403,7 +451,256 @@ const server = http.createServer(async (req, res) => {
 
     if (url.pathname === "/api/leaderboard") {
       const limit = Number(url.searchParams.get("limit") || 25);
-      return sendJson(res, 200, getLeaderboard(limit));
+      const mode = url.searchParams.get("mode");
+      return sendJson(res, 200, getLeaderboard(limit, mode));
+    }
+
+    // ─── Stateless Non-Custodial Lighter 0.00%-Fee Execution Relay ───
+    // User passes their OWN trading-only API key (index 3..254, cannot withdraw) over TLS; NEVER stored or logged!
+    if (url.pathname === "/api/lighter/execute" && req.method === "POST") {
+      const body = await readJson(req);
+      const { accIdx, keyIdx, pk } = validateLighterAuth(body);
+      const symbol = String(body.symbol || "").toUpperCase();
+      const isShort = body.side === "SHORT";
+      const lev = Math.min(10, Math.max(2, Math.round(Number(body.leverage || 5))));
+      const slPx = Number(body.slPx || 0);
+      const tpPx = Number(body.tpPx || 0);
+      const mkt = await getLighterMarketMeta(symbol);
+      const szScale = 10 ** Number(mkt.supported_size_decimals);
+      const pxScale = 10 ** Number(mkt.supported_price_decimals);
+      const szNum = Math.max(Number(mkt.min_base_amount || 0), Number(body.size || 0));
+      const baseAmt = Math.round(szNum * szScale);
+
+      const py = `
+import asyncio, json, os, time
+import lighter
+from lighter.signer_client import CreateOrderTxReq
+BASE_URL = "${LIGHTER_REST}"
+acc_idx = int(os.environ["LT_ACC_IDX"])
+key_idx = int(os.environ["LT_KEY_IDX"])
+priv_key = os.environ["LT_API_PK"]
+mkt_id = int(os.environ["LT_MKT_ID"])
+lev = int(os.environ["LT_LEV"])
+base_amt = int(os.environ["LT_BASE_AMT"])
+is_short = os.environ["LT_IS_SHORT"] == "1"
+sl_px = float(os.environ["LT_SL_PX"])
+tp_px = float(os.environ["LT_TP_PX"])
+px_scale = int(os.environ["LT_PX_SCALE"])
+sz_scale = int(os.environ["LT_SZ_SCALE"])
+
+async def main():
+    client = lighter.SignerClient(url=BASE_URL, account_index=acc_idx, api_private_keys={key_idx: priv_key})
+    try:
+        await client.update_leverage(market_index=mkt_id, margin_mode=client.CROSS_MARGIN_MODE, leverage=lev, api_key_index=key_idx)
+        coid = int(time.time() * 1000) % 1_900_000_000
+        ideal_px = await client.get_best_price(mkt_id, is_short)
+        _, resp_mkt, err_mkt = await client.create_market_order_limited_slippage(
+            market_index=mkt_id, client_order_index=coid, base_amount=base_amt,
+            max_slippage=0.0045, is_ask=is_short, reduce_only=False, ideal_price=ideal_px, api_key_index=key_idx
+        )
+        if err_mkt:
+            print(json.dumps({"ok": False, "error": f"Lighter entry failed: {err_mkt}"}))
+            return
+        await asyncio.sleep(0.45)
+        is_ask_close = 0 if is_short else 1
+        orders = [
+            CreateOrderTxReq(
+                MarketIndex=mkt_id, ClientOrderIndex=0, BaseAmount=0,
+                Price=round(sl_px * (1.006 if is_short else 0.994) * px_scale),
+                IsAsk=is_ask_close, Type=client.ORDER_TYPE_STOP_LOSS,
+                TimeInForce=client.ORDER_TIME_IN_FORCE_IMMEDIATE_OR_CANCEL,
+                ReduceOnly=1, TriggerPrice=round(sl_px * px_scale),
+                OrderExpiry=client.DEFAULT_28_DAY_ORDER_EXPIRY,
+            ),
+            CreateOrderTxReq(
+                MarketIndex=mkt_id, ClientOrderIndex=0, BaseAmount=0,
+                Price=round(tp_px * (1.005 if is_short else 0.995) * px_scale),
+                IsAsk=is_ask_close, Type=client.ORDER_TYPE_TAKE_PROFIT,
+                TimeInForce=client.ORDER_TIME_IN_FORCE_IMMEDIATE_OR_CANCEL,
+                ReduceOnly=1, TriggerPrice=round(tp_px * px_scale),
+                OrderExpiry=client.DEFAULT_28_DAY_ORDER_EXPIRY,
+            ),
+        ]
+        _, resp_oco, err_oco = await client.create_grouped_orders(
+            grouping_type=client.GROUPING_TYPE_ONE_CANCELS_THE_OTHER,
+            orders=orders, api_key_index=key_idx
+        )
+        await asyncio.sleep(0.6)
+        async with lighter.ApiClient(lighter.Configuration(host=BASE_URL)) as api:
+            acc = (await lighter.AccountApi(api).account(by="index", value=str(acc_idx))).to_dict()["accounts"][0]
+        pos = next((p for p in acc["positions"] if int(p["market_id"]) == mkt_id), None)
+        print(json.dumps({
+            "ok": True,
+            "entryTx": getattr(resp_mkt, "tx_hash", ""),
+            "ocoTx": getattr(resp_oco, "tx_hash", "") if not err_oco else "",
+            "filledSz": abs(float(pos["position"])) if pos and abs(float(pos["position"])) > 0 else base_amt / sz_scale,
+            "avgPx": float(pos["avg_entry_price"]) if pos and float(pos["avg_entry_price"]) > 0 else ideal_px / px_scale,
+        }))
+    finally:
+        await client.close()
+
+asyncio.run(main())
+`;
+      const { stdout } = await execFileAsync(resolveLighterPython(), ["-c", py], {
+        timeout: 25_000,
+        env: {
+          ...process.env,
+          LT_ACC_IDX: String(accIdx),
+          LT_KEY_IDX: String(keyIdx),
+          LT_API_PK: pk,
+          LT_MKT_ID: String(mkt.market_id),
+          LT_LEV: String(lev),
+          LT_BASE_AMT: String(baseAmt),
+          LT_IS_SHORT: isShort ? "1" : "0",
+          LT_SL_PX: String(slPx),
+          LT_TP_PX: String(tpPx),
+          LT_PX_SCALE: String(pxScale),
+          LT_SZ_SCALE: String(szScale),
+        },
+      });
+      const parsed = JSON.parse(stdout.trim());
+      return sendJson(res, parsed.ok ? 200 : 400, parsed);
+    }
+
+    if (url.pathname === "/api/lighter/close" && req.method === "POST") {
+      const body = await readJson(req);
+      const { accIdx, keyIdx, pk } = validateLighterAuth(body);
+      const symbol = String(body.symbol || "").toUpperCase();
+      const isShort = body.side === "SHORT";
+      const mkt = await getLighterMarketMeta(symbol);
+      const szScale = 10 ** Number(mkt.supported_size_decimals);
+      const pxScale = 10 ** Number(mkt.supported_price_decimals);
+      const baseAmt = Math.round(Math.abs(Number(body.size || 0)) * szScale);
+
+      const py = `
+import asyncio, json, os, time
+import lighter
+BASE_URL = "${LIGHTER_REST}"
+acc_idx = int(os.environ["LT_ACC_IDX"])
+key_idx = int(os.environ["LT_KEY_IDX"])
+priv_key = os.environ["LT_API_PK"]
+mkt_id = int(os.environ["LT_MKT_ID"])
+base_amt = int(os.environ["LT_BASE_AMT"])
+is_ask_close = os.environ["LT_IS_SHORT"] != "1"
+px_scale = int(os.environ["LT_PX_SCALE"])
+
+async def main():
+    client = lighter.SignerClient(url=BASE_URL, account_index=acc_idx, api_private_keys={key_idx: priv_key})
+    try:
+        try:
+            await client.cancel_all_orders(time_in_force=client.CANCEL_ALL_TIF_IMMEDIATE, timestamp_ms=0, api_key_index=key_idx)
+        except Exception:
+            pass
+        await asyncio.sleep(0.35)
+        coid = int(time.time() * 1000) % 1_900_000_000
+        ideal_px = await client.get_best_price(mkt_id, is_ask_close)
+        _, resp_cls, err_cls = await client.create_market_order_limited_slippage(
+            market_index=mkt_id, client_order_index=coid, base_amount=base_amt,
+            max_slippage=0.006, is_ask=is_ask_close, reduce_only=True, ideal_price=ideal_px, api_key_index=key_idx
+        )
+        if err_cls:
+            print(json.dumps({"ok": False, "error": f"Lighter close failed: {err_cls}"}))
+            return
+        print(json.dumps({"ok": True, "txHash": getattr(resp_cls, "tx_hash", ""), "exitPx": ideal_px / px_scale}))
+    finally:
+        await client.close()
+
+asyncio.run(main())
+`;
+      const { stdout } = await execFileAsync(resolveLighterPython(), ["-c", py], {
+        timeout: 25_000,
+        env: {
+          ...process.env,
+          LT_ACC_IDX: String(accIdx),
+          LT_KEY_IDX: String(keyIdx),
+          LT_API_PK: pk,
+          LT_MKT_ID: String(mkt.market_id),
+          LT_BASE_AMT: String(baseAmt),
+          LT_IS_SHORT: isShort ? "1" : "0",
+          LT_PX_SCALE: String(pxScale),
+        },
+      });
+      const parsed = JSON.parse(stdout.trim());
+      return sendJson(res, parsed.ok ? 200 : 400, parsed);
+    }
+
+    if (url.pathname === "/api/lighter/ratchet-be" && req.method === "POST") {
+      const body = await readJson(req);
+      const { accIdx, keyIdx, pk } = validateLighterAuth(body);
+      const symbol = String(body.symbol || "").toUpperCase();
+      const isShort = body.side === "SHORT";
+      const slPx = Number(body.slPx || 0);
+      const tpPx = Number(body.tpPx || 0);
+      const mkt = await getLighterMarketMeta(symbol);
+      const pxScale = 10 ** Number(mkt.supported_price_decimals);
+
+      const py = `
+import asyncio, json, os
+import lighter
+from lighter.signer_client import CreateOrderTxReq
+BASE_URL = "${LIGHTER_REST}"
+acc_idx = int(os.environ["LT_ACC_IDX"])
+key_idx = int(os.environ["LT_KEY_IDX"])
+priv_key = os.environ["LT_API_PK"]
+mkt_id = int(os.environ["LT_MKT_ID"])
+is_short = os.environ["LT_IS_SHORT"] == "1"
+sl_px = float(os.environ["LT_SL_PX"])
+tp_px = float(os.environ["LT_TP_PX"])
+px_scale = int(os.environ["LT_PX_SCALE"])
+
+async def main():
+    client = lighter.SignerClient(url=BASE_URL, account_index=acc_idx, api_private_keys={key_idx: priv_key})
+    try:
+        await client.cancel_all_orders(time_in_force=client.CANCEL_ALL_TIF_IMMEDIATE, timestamp_ms=0, api_key_index=key_idx)
+        await asyncio.sleep(0.4)
+        is_ask_close = 0 if is_short else 1
+        orders = [
+            CreateOrderTxReq(
+                MarketIndex=mkt_id, ClientOrderIndex=0, BaseAmount=0,
+                Price=round(sl_px * (1.006 if is_short else 0.994) * px_scale),
+                IsAsk=is_ask_close, Type=client.ORDER_TYPE_STOP_LOSS,
+                TimeInForce=client.ORDER_TIME_IN_FORCE_IMMEDIATE_OR_CANCEL,
+                ReduceOnly=1, TriggerPrice=round(sl_px * px_scale),
+                OrderExpiry=client.DEFAULT_28_DAY_ORDER_EXPIRY,
+            ),
+            CreateOrderTxReq(
+                MarketIndex=mkt_id, ClientOrderIndex=0, BaseAmount=0,
+                Price=round(tp_px * (1.005 if is_short else 0.995) * px_scale),
+                IsAsk=is_ask_close, Type=client.ORDER_TYPE_TAKE_PROFIT,
+                TimeInForce=client.ORDER_TIME_IN_FORCE_IMMEDIATE_OR_CANCEL,
+                ReduceOnly=1, TriggerPrice=round(tp_px * px_scale),
+                OrderExpiry=client.DEFAULT_28_DAY_ORDER_EXPIRY,
+            ),
+        ]
+        _, resp_oco, err_oco = await client.create_grouped_orders(
+            grouping_type=client.GROUPING_TYPE_ONE_CANCELS_THE_OTHER,
+            orders=orders, api_key_index=key_idx
+        )
+        if err_oco:
+            print(json.dumps({"ok": False, "error": f"Ratchet OCO failed: {err_oco}"}))
+            return
+        print(json.dumps({"ok": True, "txHash": getattr(resp_oco, "tx_hash", "")}))
+    finally:
+        await client.close()
+
+asyncio.run(main())
+`;
+      const { stdout } = await execFileAsync(resolveLighterPython(), ["-c", py], {
+        timeout: 25_000,
+        env: {
+          ...process.env,
+          LT_ACC_IDX: String(accIdx),
+          LT_KEY_IDX: String(keyIdx),
+          LT_API_PK: pk,
+          LT_MKT_ID: String(mkt.market_id),
+          LT_IS_SHORT: isShort ? "1" : "0",
+          LT_SL_PX: String(slPx),
+          LT_TP_PX: String(tpPx),
+          LT_PX_SCALE: String(pxScale),
+        },
+      });
+      const parsed = JSON.parse(stdout.trim());
+      return sendJson(res, parsed.ok ? 200 : 400, parsed);
     }
 
     // ─── Non-Custodial Lighter Account Reader ───

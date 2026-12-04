@@ -1,6 +1,7 @@
 import { ShieldCheck, Lock } from "lucide-react";
 import type { DbSnapRecord } from "../lib/api";
 import type { LiveHlAccountState, LiveHlPosition } from "../lib/hyperliquid";
+import type { LiveLighterAccountState, LiveLighterPosition } from "../lib/lighter";
 import Teddy from "./Teddy";
 import CandleChart from "./CandleChart";
 import { Stat, fmtPx, fmtPnl } from "./Bits";
@@ -45,6 +46,7 @@ export default function LiveGuardView({
   mode,
   paperPositions,
   hlAccount,
+  lighterAccount,
   mids,
   pxDecimalsMap,
   busyAction,
@@ -52,12 +54,15 @@ export default function LiveGuardView({
   onClosePaper,
   onLockRealBe,
   onCloseReal,
+  onLockLighterBe,
+  onCloseLighter,
   onFindWall,
   onOpenWins,
 }: {
   mode: "PAPER" | "LIVE";
   paperPositions: DbSnapRecord[];
   hlAccount: LiveHlAccountState | null;
+  lighterAccount: LiveLighterAccountState | null;
   mids: Record<string, number>;
   pxDecimalsMap: Record<string, number>;
   busyAction: string | null;
@@ -65,12 +70,17 @@ export default function LiveGuardView({
   onClosePaper: (id: string, exitPx: number) => void;
   onLockRealBe: (pos: LiveHlPosition) => Promise<void>;
   onCloseReal: (pos: LiveHlPosition) => Promise<void>;
+  onLockLighterBe: (pos: LiveLighterPosition) => Promise<void>;
+  onCloseLighter: (pos: LiveLighterPosition) => Promise<void>;
   onFindWall: () => void;
   onOpenWins: () => void;
 }) {
-  const realPositions = hlAccount?.positions || [];
+  const realHlPositions = hlAccount?.positions || [];
+  const realLighterPositions = (lighterAccount?.positions || []).filter((p) => p.size > 0);
   const showingPaper = mode === "PAPER";
-  const hasAny = showingPaper ? paperPositions.length > 0 : realPositions.length > 0;
+  const hasAny = showingPaper
+    ? paperPositions.length > 0
+    : realHlPositions.length > 0 || realLighterPositions.length > 0;
 
   if (!hasAny) {
     return (
@@ -228,9 +238,87 @@ export default function LiveGuardView({
           );
         })}
 
+      {/* REAL LIGHTER L2 (0.00% FEE) POSITIONS */}
+      {!showingPaper &&
+        realLighterPositions.map((pos) => {
+          const mid = mids[pos.symbol] || pos.avgEntry;
+          const isLong = pos.side === "LONG";
+          const upnl =
+            mid > 0 && pos.avgEntry > 0
+              ? (isLong ? mid - pos.avgEntry : pos.avgEntry - mid) * pos.size
+              : pos.uPnL;
+          const pxDec = pxDecimalsMap[pos.symbol] ?? 2;
+          const slApprox = isLong ? pos.avgEntry * 0.992 : pos.avgEntry * 1.008;
+          const tpApprox = isLong ? pos.avgEntry * 1.016 : pos.avgEntry * 0.984;
+
+          return (
+            <div key={`lt-${pos.symbol}`} className="flex flex-col gap-3">
+              <div className="bg-white rounded-blob sticker p-4 flex flex-col gap-2.5">
+                <div className="flex justify-between items-center">
+                  <div>
+                    <div className="flex items-center gap-1.5 text-xs font-extrabold text-muted">
+                      <span className="px-1.5 py-0.5 rounded-full bg-lemon text-ink border border-ink text-[10px]">
+                        ⚡ LIGHTER 0% FEE
+                      </span>
+                      <span>
+                        {pos.symbol} · {pos.side} {pos.size}
+                      </span>
+                    </div>
+                    <div
+                      className={`font-display font-bold text-[36px] leading-tight ${
+                        upnl >= 0 ? "text-long-ink" : "text-short-ink"
+                      }`}
+                    >
+                      {fmtPnl(upnl)}
+                    </div>
+                  </div>
+                  <Teddy size={74} mood={upnl >= 0 ? "guard" : "idle"} />
+                </div>
+
+                <div className="grid grid-cols-3 gap-2">
+                  <Stat label="Entry" value={fmtPx(pos.avgEntry, pxDec)} />
+                  <Stat label="Mark" value={fmtPx(mid, pxDec)} tone={upnl >= 0 ? "target" : "stop"} />
+                  <Stat label="OCO Orders" value={`${pos.openOrders} active`} />
+                </div>
+
+                <div className="lg:hidden">
+                  <CandleChart
+                    symbol={pos.symbol}
+                    pxDecimals={pxDec}
+                    livePx={mid}
+                    entryPx={pos.avgEntry}
+                    slPx={slApprox}
+                    tpPx={tpApprox}
+                    side={pos.side}
+                    compact
+                  />
+                </div>
+              </div>
+
+              <div className="flex gap-2.5">
+                <button
+                  onClick={() => onLockLighterBe(pos)}
+                  disabled={busyAction === `lt-be-${pos.symbol}`}
+                  className="flex-1 h-[50px] rounded-[18px] bg-lemon sticker press font-display font-bold text-base inline-flex items-center justify-center gap-1.5"
+                >
+                  <Lock className="w-4 h-4" />
+                  {busyAction === `lt-be-${pos.symbol}` ? "Updating…" : "Lock BE+ (Lighter)"}
+                </button>
+                <button
+                  onClick={() => onCloseLighter(pos)}
+                  disabled={busyAction === `lt-close-${pos.symbol}`}
+                  className="flex-1 h-[50px] rounded-[18px] bg-short sticker press font-display font-bold text-base"
+                >
+                  {busyAction === `lt-close-${pos.symbol}` ? "Closing…" : "Close (0% Fee)"}
+                </button>
+              </div>
+            </div>
+          );
+        })}
+
       {/* REAL HYPERLIQUID L1 POSITIONS */}
       {!showingPaper &&
-        realPositions.map((pos) => {
+        realHlPositions.map((pos) => {
           const mid = mids[pos.coin] || pos.markPx;
           const isLong = pos.side === "LONG";
           const upnl =

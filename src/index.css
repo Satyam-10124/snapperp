@@ -135,3 +135,16 @@
   -ms-overflow-style: none;
   scrollbar-width: none;
 }
+
+/* Distinct Mint-Emerald Live Real Money Desk canvas so serious traders NEVER confuse Practice vs Real Mode */
+.live-desk-bg {
+  background-color: #e7fbf3;
+  background-image: radial-gradient(rgba(20, 107, 76, 0.095) 1.5px, transparent 1.5px);
+  background-size: 22px 22px;
+}
+
+.practice-arena-bg {
+  background-color: #f1ecff;
+  background-image: radial-gradient(rgba(22, 18, 43, 0.065) 1.5px, transparent 1.5px);
+  background-size: 22px 22px;
+}

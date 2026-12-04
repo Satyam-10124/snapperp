@@ -15,6 +15,21 @@ export interface DbUserProfile {
   lossesCount: number;
   totalVolumeUsd: number;
   totalPnlUsd: number;
+  paperStats?: {
+    snapsCount: number;
+    volumeUsd: number;
+    pnlUsd: number;
+    wins: number;
+    losses: number;
+  };
+  liveStats?: {
+    snapsCount: number;
+    volumeUsd: number;
+    pnlUsd: number;
+    grossPnlUsd: number;
+    wins: number;
+    losses: number;
+  };
   antiTilt: boolean;
   createdAt: number;
   lastSeenAt: number;
@@ -29,6 +44,7 @@ export interface DbSnapRecord {
   symbol: string;
   side: "LONG" | "SHORT";
   mode: "PAPER" | "LIVE";
+  venue?: "paper" | "hyperliquid" | "lighter";
   status: "OPEN" | "CLOSED";
   size: number;
   notionalUsd: number;
@@ -158,6 +174,7 @@ export async function createDbSnap(
     symbol: string;
     side: "LONG" | "SHORT";
     mode: "PAPER" | "LIVE";
+    venue?: "paper" | "hyperliquid" | "lighter";
     size: number;
     notionalUsd: number;
     entryPx: number;
@@ -245,9 +262,9 @@ export async function fetchCandles(
   }
 }
 
-export async function fetchLeaderboard(): Promise<LeaderboardResponse | null> {
+export async function fetchLeaderboard(mode: "PAPER" | "LIVE" = "PAPER"): Promise<LeaderboardResponse | null> {
   try {
-    const res = await fetch("/api/leaderboard?limit=25");
+    const res = await fetch(`/api/leaderboard?limit=25&mode=${mode}`);
     if (!res.ok) return null;
     return (await res.json()) as LeaderboardResponse;
   } catch {
@@ -255,9 +272,9 @@ export async function fetchLeaderboard(): Promise<LeaderboardResponse | null> {
   }
 }
 
-export async function fetchRecentGlobalSnaps(): Promise<DbSnapRecord[]> {
+export async function fetchRecentGlobalSnaps(mode: "PAPER" | "LIVE" = "PAPER"): Promise<DbSnapRecord[]> {
   try {
-    const res = await fetch("/api/snaps/recent?limit=30");
+    const res = await fetch(`/api/snaps/recent?limit=30&mode=${mode}`);
     if (!res.ok) return [];
     const json = await res.json();
     return Array.isArray(json?.snaps) ? (json.snaps as DbSnapRecord[]) : [];

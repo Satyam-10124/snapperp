@@ -44,6 +44,18 @@ import {
   type LiveHlPosition,
 } from "./lib/hyperliquid";
 import {
+  clearLighterCreds,
+  closeRealLighterPosition,
+  executeRealLighterScalp,
+  fetchLiveLighterAccount,
+  loadLighterCreds,
+  ratchetRealLighterBe,
+  saveLighterCreds,
+  type LighterCredentials,
+  type LiveLighterAccountState,
+  type LiveLighterPosition,
+} from "./lib/lighter";
+import {
   connectInjectedWallet,
   connectWalletConnect,
   disconnectWalletSession,
@@ -62,7 +74,7 @@ import {
 import { playSfx } from "./lib/sfx";
 import Teddy, { type TeddyMood } from "./components/Teddy";
 import BottomNav, { type AppTab } from "./components/BottomNav";
-import { Drop, StreakPill, shortAddr, fmtPnl } from "./components/Bits";
+import { StreakPill, shortAddr, fmtPnl } from "./components/Bits";
 import SwipeCardDeck from "./components/SwipeCardDeck";
 import LiveGuardView from "./components/LiveGuardView";
 import WinsStudioView from "./components/WinsStudioView";
@@ -70,8 +82,10 @@ import WalletPlayView from "./components/WalletPlayView";
 import CandleChart from "./components/CandleChart";
 import TradingTablesView from "./components/TradingTablesView";
 import WalletConnectModal from "./components/WalletConnectModal";
+import PrivySyncBridge, { type PrivyBridgeControls } from "./components/PrivySyncBridge";
 
 const CONFETTI_COLORS = ["#3DDC97", "#FFE45C", "#97FCE4", "#FF7A7A", "#E4DBFF"];
+const HAS_PRIVY = Boolean(import.meta.env.VITE_PRIVY_APP_ID);
 
 export function App() {
   const [tab, setTab] = useState<AppTab>("cards");
@@ -80,6 +94,15 @@ export function App() {
       return localStorage.getItem("snapperp_mode_v1") === "LIVE" ? "LIVE" : "PAPER";
     } catch {
       return "PAPER";
+    }
+  });
+  const [liveVenue, setLiveVenue] = useState<"lighter" | "hyperliquid">(() => {
+    try {
+      return localStorage.getItem("snapperp_live_venue_v1") === "hyperliquid"
+        ? "hyperliquid"
+        : "lighter";
+    } catch {
+      return "lighter";
     }
   });
   const [riskUsd, setRiskUsd] = useState<number>(2);
@@ -100,12 +123,17 @@ export function App() {
   const [leaderboard, setLeaderboard] = useState<LeaderboardResponse | null>(null);
   const [recentGlobalSnaps, setRecentGlobalSnaps] = useState<DbSnapRecord[]>([]);
 
-  // Persistent Wallet Session (Injected / EIP-6963 / WalletConnect v2)
+  // Unified Wallet Session (Privy + Injected / EIP-6963 + WalletConnect v2)
   const [walletSession, setWalletSession] = useState<ConnectedWalletSession | null>(null);
+  const [privyControls, setPrivyControls] = useState<PrivyBridgeControls | null>(null);
   const [discoveredWallets, setDiscoveredWallets] = useState<DiscoveredWallet[]>([]);
   const [connectModalOpen, setConnectModalOpen] = useState<boolean>(false);
+
+  // Real Money Exchange Accounts (Hyperliquid Unified + Lighter 0% Fee + On-chain USDC)
   const [hlAccount, setHlAccount] = useState<LiveHlAccountState | null>(null);
   const [hlFills, setHlFills] = useState<LiveHlFill[]>([]);
+  const [lighterAccount, setLighterAccount] = useState<LiveLighterAccountState | null>(null);
+  const [lighterCreds, setLighterCreds] = useState<LighterCredentials | null>(null);
   const [chainBalances, setChainBalances] = useState<UserChainBalances | null>(null);
 
   const [busySnap, setBusySnap] = useState<boolean>(false);
@@ -126,6 +154,19 @@ export function App() {
     }
   }, [mode]);
 
+  useEffect(() => {
+    try {
+      localStorage.setItem("snapperp_live_venue_v1", liveVenue);
+    } catch {
+      // ignore
+    }
+  }, [liveVenue]);
+
+  // Load user's browser-local Lighter 0%-fee trading key whenever wallet changes
+  useEffect(() => {
+    setLighterCreds(loadLighterCreds(walletAddress));
+  }, [walletAddress]);
+
   const applySession = useCallback((sess: SessionPayload | null) => {
     if (!sess) return;
     setDbUser(sess.user);
@@ -134,59 +175,94 @@ export function App() {
     openSnapsRef.current = sess.openSnaps;
   }, []);
 
-  const refreshGlobalTables = useCallback(async () => {
-    const [lb, rec] = await Promise.all([fetchLeaderboard(), fetchRecentGlobalSnaps()]);
-    if (lb) setLeaderboard(lb);
-    setRecentGlobalSnaps(rec);
-  }, []);
+  // Strict dataset separation: Leaderboard & Live Tape always fetch ONLY the active mode's dataset!
+  const refreshGlobalTables = useCallback(
+    async (targetMode: "PAPER" | "LIVE" = mode) => {
+      const [lb, rec] = await Promise.all([
+        fetchLeaderboard(targetMode),
+        fetchRecentGlobalSnaps(targetMode),
+      ]);
+      if (lb) setLeaderboard(lb);
+      setRecentGlobalSnaps(rec);
+    },
+    [mode]
+  );
 
-  const refreshAccountAndChains = useCallback(async (addr: Address) => {
-    const idxMap: Record<string, number> = {};
-    for (const m of marketsRef.current) idxMap[m.symbol] = m.hlAssetIndex;
-    const [hl, chains, fills] = await Promise.all([
-      fetchRealHlAccount(addr, midsRef.current, idxMap).catch(() => null),
-      fetchUserChainBalances(addr).catch(() => null),
-      fetchRealHlFills(addr, 40).catch(() => []),
-    ]);
-    if (hl) {
-      setHlAccount(hl);
-      // Auto-reconcile any LIVE open snaps in SQLite DB that closed on-chain (TP hit, SL hit, or closed on HL UI!)
-      const activeCoins = new Set(hl.positions.map((p) => p.coin));
-      for (const s of openSnapsRef.current) {
-        if (s.mode !== "LIVE" || s.status !== "OPEN") continue;
-        if (activeCoins.has(s.symbol)) continue;
-        // Wait at least 8 seconds after open before assuming L1 closed it
-        if (Date.now() - s.openedAt < 8_000) continue;
-        if (autoClosingIdsRef.current.has(s.id)) continue;
-        autoClosingIdsRef.current.add(s.id);
-        fetchRealTradeSettlement(addr, s.symbol, s.openedAt, s.entryPx, midsRef.current[s.symbol] || s.entryPx)
-          .then((settle) =>
-            closeDbSnap(s.id, settle.exitPx, settle.grossPnlUsd > 0 ? "TP_HIT" : "SL_HIT", {
-              entryPxOverride: settle.entryPx,
-              grossPnlUsd: settle.grossPnlUsd,
-              feeUsd: settle.feeUsd,
-              pnlUsdOverride: settle.netPnlUsd,
-            })
-          )
-          .then((r) => {
-            if (r) {
-              applySession(r.session);
-              refreshGlobalTables();
-              if ((r.snap.grossPnlUsd ?? r.snap.pnlUsd) > 0) {
-                playSfx("win", sfxOn);
-                confetti({ particleCount: 90, spread: 80, origin: { y: 0.7 }, colors: CONFETTI_COLORS });
-                toast.success(`${s.symbol} L1 closed ${fmtPnl(r.snap.grossPnlUsd ?? r.snap.pnlUsd)}!`);
+  // Immediately re-fetch isolated leaderboard/tape whenever user switches between Practice & Real Mode
+  useEffect(() => {
+    refreshGlobalTables(mode);
+  }, [mode, refreshGlobalTables]);
+
+  const refreshAccountAndChains = useCallback(
+    async (addr: Address) => {
+      const idxMap: Record<string, number> = {};
+      for (const m of marketsRef.current) idxMap[m.symbol] = m.hlAssetIndex;
+      const [hl, lt, chains, fills] = await Promise.all([
+        fetchRealHlAccount(addr, midsRef.current, idxMap).catch(() => null),
+        fetchLiveLighterAccount(addr).catch(() => null),
+        fetchUserChainBalances(addr).catch(() => null),
+        fetchRealHlFills(addr, 40).catch(() => []),
+      ]);
+      if (lt) setLighterAccount(lt);
+      if (hl) {
+        setHlAccount(hl);
+        // Auto-reconcile any LIVE Hyperliquid snaps that closed on-chain (TP/SL hit)
+        const activeCoins = new Set(hl.positions.map((p) => p.coin));
+        for (const s of openSnapsRef.current) {
+          if (s.mode !== "LIVE" || s.venue === "lighter" || s.status !== "OPEN") continue;
+          if (activeCoins.has(s.symbol)) continue;
+          if (Date.now() - s.openedAt < 8_000) continue;
+          if (autoClosingIdsRef.current.has(s.id)) continue;
+          autoClosingIdsRef.current.add(s.id);
+          fetchRealTradeSettlement(addr, s.symbol, s.openedAt, s.entryPx, midsRef.current[s.symbol] || s.entryPx)
+            .then((settle) =>
+              closeDbSnap(s.id, settle.exitPx, settle.grossPnlUsd > 0 ? "TP_HIT" : "SL_HIT", {
+                entryPxOverride: settle.entryPx,
+                grossPnlUsd: settle.grossPnlUsd,
+                feeUsd: settle.feeUsd,
+                pnlUsdOverride: settle.netPnlUsd,
+              })
+            )
+            .then((r) => {
+              if (r) {
+                applySession(r.session);
+                refreshGlobalTables("LIVE");
+                if ((r.snap.grossPnlUsd ?? r.snap.pnlUsd) > 0) {
+                  playSfx("win", sfxOn);
+                  confetti({ particleCount: 90, spread: 80, origin: { y: 0.7 }, colors: CONFETTI_COLORS });
+                  toast.success(`${s.symbol} L1 closed ${fmtPnl(r.snap.grossPnlUsd ?? r.snap.pnlUsd)}!`);
+                }
               }
-            }
-          })
-          .finally(() => autoClosingIdsRef.current.delete(s.id));
+            })
+            .finally(() => autoClosingIdsRef.current.delete(s.id));
+        }
       }
-    }
-    if (chains) setChainBalances(chains);
-    setHlFills(fills);
-  }, [applySession, refreshGlobalTables, sfxOn]);
+      if (chains) setChainBalances(chains);
+      setHlFills(fills);
+    },
+    [applySession, refreshGlobalTables, sfxOn]
+  );
 
-  // Boot: Telegram expand, EIP-6963 discovery, silent wallet session restore (stays connected on refresh!), & DB sync
+  // Handle Privy wallet session sync (Phone Email/Google/Telegram + Embedded Wallet!)
+  const handlePrivyWalletReady = useCallback(
+    async (session: ConnectedWalletSession | null) => {
+      if (!session) return;
+      setWalletSession(session);
+      setConnectModalOpen(false);
+      const guestId = getOrCreateGuestId();
+      const ref = localStorage.getItem("snapperp_ref_by");
+      const synced = await syncDbSession({
+        walletAddress: session.address,
+        guestId,
+        referredBy: ref,
+      });
+      applySession(synced);
+      refreshAccountAndChains(session.address);
+    },
+    [applySession, refreshAccountAndChains]
+  );
+
+  // Boot: Telegram expand, EIP-6963 discovery, silent wallet session restore, & DB sync
   useEffect(() => {
     window.Telegram?.WebApp?.ready?.();
     window.Telegram?.WebApp?.expand?.();
@@ -209,6 +285,7 @@ export function App() {
         fetchPublicSnap(snapParam).then((found) => {
           if (found) {
             setSharedSnap(found);
+            setMode(found.mode === "LIVE" ? "LIVE" : "PAPER");
             setTab("wins");
           }
         });
@@ -218,7 +295,6 @@ export function App() {
     }
 
     const guestId = getOrCreateGuestId();
-    // Restore wallet session silently on page refresh BEFORE finalizing DB sync
     restoreWalletSession().then(async (restored) => {
       if (restored) {
         setWalletSession(restored);
@@ -239,7 +315,7 @@ export function App() {
     return () => stopDiscovery();
   }, [applySession, refreshAccountAndChains, refreshGlobalTables]);
 
-  // Listen for live account switches / disconnects on active EIP-1193 provider (desktop or WalletConnect)
+  // Listen for live account switches / disconnects on active EIP-1193 provider
   useEffect(() => {
     if (!walletSession) return;
     const currentSession = walletSession;
@@ -251,6 +327,7 @@ export function App() {
       if (!list.length) {
         setWalletSession(null);
         setHlAccount(null);
+        setLighterAccount(null);
         setChainBalances(null);
         return;
       }
@@ -280,6 +357,7 @@ export function App() {
     const onDisconnect = () => {
       setWalletSession(null);
       setHlAccount(null);
+      setLighterAccount(null);
       setChainBalances(null);
     };
 
@@ -297,7 +375,7 @@ export function App() {
     return map;
   }, [markets]);
 
-  // Live 3-DEX wall scanner + auto-TP / auto-SL / auto-BE+ ratchet tick for PAPER snaps in SQLite DB
+  // Live 3-DEX wall scanner + auto-TP/SL/BE+ tick for PAPER snaps
   const refreshWalls = useCallback(async () => {
     try {
       const snap = await fetchLiveWallSnapshots();
@@ -326,7 +404,7 @@ export function App() {
               if (r) {
                 applySession(r.session);
                 playSfx("ratchet", sfxOn);
-                toast.success(`${pos.symbol} auto-ratcheted to BE+ 🔒`);
+                toast.success(`${pos.symbol} (Practice) auto-ratcheted to BE+ 🔒`);
               }
             })
             .finally(() => autoClosingIdsRef.current.delete(pos.id));
@@ -343,16 +421,16 @@ export function App() {
             .then((r) => {
               if (r) {
                 applySession(r.session);
-                refreshGlobalTables();
+                refreshGlobalTables("PAPER");
                 if (r.snap.pnlUsd > 0) {
                   playSfx("win", sfxOn);
                   confetti({ particleCount: 90, spread: 80, origin: { y: 0.7 }, colors: CONFETTI_COLORS });
-                  toast.success(`${pos.symbol} hit target! +$${r.snap.pnlUsd.toFixed(2)} 🧸✨`);
+                  toast.success(`${pos.symbol} (Practice) hit target! ${fmtPnl(r.snap.pnlUsd)} 🧸`);
                   setSelectedReceiptId(r.snap.id);
                   setTab("wins");
                 } else {
                   playSfx("loss", sfxOn);
-                  toast(`${pos.symbol} closed (${r.snap.pnlUsd >= 0 ? "+" : "-"}$${Math.abs(r.snap.pnlUsd).toFixed(2)}). Next wall!`);
+                  toast(`${pos.symbol} (Practice) closed ${fmtPnl(r.snap.pnlUsd)}.`);
                 }
               }
             })
@@ -372,7 +450,7 @@ export function App() {
     return () => window.clearInterval(id);
   }, [refreshWalls]);
 
-  // Fast 2-second real-time Hyperliquid price feed so TradingView candles & Live uPnL tick continuously!
+  // Fast 2-second real-time Hyperliquid price feed
   useEffect(() => {
     const id = window.setInterval(async () => {
       const fast = await fetchFastHlMids();
@@ -384,11 +462,10 @@ export function App() {
   }, []);
 
   useEffect(() => {
-    const id = window.setInterval(refreshGlobalTables, 20_000);
+    const id = window.setInterval(() => refreshGlobalTables(mode), 20_000);
     return () => window.clearInterval(id);
-  }, [refreshGlobalTables]);
+  }, [mode, refreshGlobalTables]);
 
-  // Poll real balances while wallet connected
   useEffect(() => {
     if (!walletAddress) return;
     refreshAccountAndChains(walletAddress);
@@ -409,7 +486,7 @@ export function App() {
     });
     applySession(synced);
     toast.success(`Connected ${session.walletName} (${shortAddr(session.address)})!`);
-    await Promise.all([refreshAccountAndChains(session.address), refreshGlobalTables()]);
+    await Promise.all([refreshAccountAndChains(session.address), refreshGlobalTables(mode)]);
   }
 
   async function handleSelectInjected(wallet?: DiscoveredWallet) {
@@ -439,13 +516,17 @@ export function App() {
   async function handleDisconnectWallet() {
     if (walletAddress) clearSessionAgent(walletAddress);
     await disconnectWalletSession(walletSession);
+    if (privyControls?.authenticated) {
+      await privyControls.logout().catch(() => {});
+    }
     setWalletSession(null);
     setHlAccount(null);
+    setLighterAccount(null);
     setChainBalances(null);
-    setMode("PAPER");
+    setHlFills([]);
     const synced = await syncDbSession({ guestId: getOrCreateGuestId() });
     applySession(synced);
-    toast("Wallet disconnected cleanly.");
+    toast("Disconnected cleanly.");
   }
 
   async function handleSaveHandle(newHandle: string) {
@@ -453,7 +534,7 @@ export function App() {
     try {
       const updated = await updateDbHandle(dbUser.id, newHandle);
       applySession(updated);
-      refreshGlobalTables();
+      refreshGlobalTables(mode);
       toast.success(`Handle updated to ${updated.user.handle}!`);
     } catch (e: unknown) {
       toast.error((e as Error)?.message || "Invalid handle");
@@ -472,9 +553,8 @@ export function App() {
       await enableOneTapTrading(walletClient, walletAddress, needsBuilder);
       playSfx("win", sfxOn);
       confetti({ particleCount: 65, spread: 70, origin: { y: 0.7 }, colors: CONFETTI_COLORS });
-      toast.success("1-Tap trading armed & saved across reloads!");
+      toast.success("Hyperliquid 1-Tap armed & saved!");
       await refreshAccountAndChains(walletAddress);
-      setMode("LIVE");
     } catch (e: unknown) {
       toast.error((e as Error)?.message || "1-Tap approval cancelled");
     } finally {
@@ -589,7 +669,7 @@ export function App() {
     }
   }
 
-  // Execute scalp (Practice or Real Hyperliquid L1) + persist into SQLite DB!
+  // Execute scalp (Practice OR Real Lighter 0%-Fee OR Real Hyperliquid L1!)
   async function handleSnap(plan: ComputedScalpPlan) {
     if (busySnap) return;
     setBusySnap(true);
@@ -613,6 +693,7 @@ export function App() {
             symbol: plan.market.symbol,
             side: plan.market.side,
             mode: "PAPER",
+            venue: "paper",
             size: plan.size,
             notionalUsd: plan.notionalUsd,
             entryPx: plan.entryPx,
@@ -627,21 +708,61 @@ export function App() {
         playSfx("snap", sfxOn);
         confetti({ particleCount: 70, spread: 72, origin: { y: 0.76 }, colors: CONFETTI_COLORS });
         toast.success(`Snapped ${plan.market.side} ${plan.market.symbol} (Practice)!`);
-        refreshGlobalTables();
+        refreshGlobalTables("PAPER");
+        setTab("live");
+        return;
+      }
+
+      // REAL MONEY MODE — STRICTLY SEPARATED FROM PRACTICE!
+      if (!walletAddress) {
+        toast("Login with Privy or connect your wallet to trade real USDC!");
+        setConnectModalOpen(true);
+        return;
+      }
+
+      if (liveVenue === "lighter") {
+        if (!lighterCreds) {
+          toast("Add your trading-only Lighter API key in Wallet & Funds to scalp with 0.00% fees!");
+          setTab("wallet");
+          return;
+        }
+        const ltFill = await executeRealLighterScalp(lighterCreds, plan);
+        if (activeUser) {
+          const actualNotional = Number((ltFill.filledSz * ltFill.avgPx).toFixed(2));
+          const res = await createDbSnap(activeUser.id, {
+            symbol: plan.market.symbol,
+            side: plan.market.side,
+            mode: "LIVE",
+            venue: "lighter",
+            size: ltFill.filledSz,
+            notionalUsd: actualNotional || plan.notionalUsd,
+            entryPx: ltFill.avgPx,
+            slPx: plan.slPx,
+            tpPx: plan.tpPx,
+            beTriggerPx: plan.beTriggerPx,
+            riskUsd: plan.riskUsd,
+            vibeTag: plan.market.vibeTag,
+            txHash: ltFill.entryTx.slice(0, 100),
+          });
+          if (res) applySession(res.session);
+        }
+        playSfx("snap", sfxOn);
+        confetti({ particleCount: 90, spread: 80, origin: { y: 0.75 }, colors: CONFETTI_COLORS });
+        toast.success(`LIGHTER 0% FEE ${plan.market.side} ${plan.market.symbol} filled @ $${ltFill.avgPx}!`);
+        await Promise.all([refreshAccountAndChains(walletAddress), refreshGlobalTables("LIVE")]);
         setTab("live");
       } else {
-        if (!walletClient || !walletAddress) {
-          toast("Connect your wallet to trade real USDC!");
+        if (!walletClient) {
           setConnectModalOpen(true);
           return;
         }
         if ((hlAccount?.accountValue ?? 0) < 1.5) {
-          toast("Fund your Hyperliquid balance first (or switch to Practice)!");
+          toast("Fund your Hyperliquid balance first in Wallet & Funds!");
           setTab("wallet");
           return;
         }
         if (!hlAccount?.oneTapEnabled) {
-          toast("Sync 1-Tap Scalping in Wallet tab so Ted can fire instant brackets!");
+          toast("Enable Hyperliquid 1-Tap Agent in Wallet & Funds first!");
           setTab("wallet");
           return;
         }
@@ -657,6 +778,7 @@ export function App() {
             symbol: plan.market.symbol,
             side: plan.market.side,
             mode: "LIVE",
+            venue: "hyperliquid",
             size: fillRes.filledSz,
             notionalUsd: actualNotional || plan.notionalUsd,
             entryPx: fillRes.avgPx,
@@ -671,8 +793,8 @@ export function App() {
         }
         playSfx("snap", sfxOn);
         confetti({ particleCount: 85, spread: 80, origin: { y: 0.75 }, colors: CONFETTI_COLORS });
-        toast.success(`LIVE ${plan.market.side} ${plan.market.symbol} filled @ $${fillRes.avgPx}!`);
-        await Promise.all([refreshAccountAndChains(walletAddress), refreshGlobalTables()]);
+        toast.success(`LIVE HL ${plan.market.side} ${plan.market.symbol} filled @ $${fillRes.avgPx}!`);
+        await Promise.all([refreshAccountAndChains(walletAddress), refreshGlobalTables("LIVE")]);
         setTab("live");
       }
     } catch (e: unknown) {
@@ -695,17 +817,17 @@ export function App() {
     const r = await closeDbSnap(id, exitPx, "MANUAL");
     if (r) {
       applySession(r.session);
-      refreshGlobalTables();
+      refreshGlobalTables("PAPER");
       if (r.snap.pnlUsd > 0) {
         playSfx("win", sfxOn);
         confetti({ particleCount: 95, spread: 82, origin: { y: 0.7 }, colors: CONFETTI_COLORS });
-        toast.success(`Banked +$${r.snap.pnlUsd.toFixed(2)}! Receipt saved in DB 🧸`);
+        toast.success(`Practice banked ${fmtPnl(r.snap.pnlUsd)}! 🧸`);
         setSharedSnap(null);
         setSelectedReceiptId(r.snap.id);
         setTab("wins");
       } else {
         playSfx("loss", sfxOn);
-        toast(`Closed ${r.snap.pnlUsd >= 0 ? "+" : "-"}$${Math.abs(r.snap.pnlUsd).toFixed(2)}. Ted says: next wall.`);
+        toast(`Practice closed ${fmtPnl(r.snap.pnlUsd)}.`);
       }
     }
   }
@@ -716,7 +838,7 @@ export function App() {
     try {
       await ratchetRealStopToBreakeven(walletClient, walletAddress, pos, pxDecimalsMap[pos.coin] ?? 2);
       playSfx("ratchet", sfxOn);
-      toast.success(`${pos.coin} L1 stop ratcheted to Breakeven+ 🔒`);
+      toast.success(`${pos.coin} HL stop ratcheted to Breakeven+ 🔒`);
       await refreshAccountAndChains(walletAddress);
     } catch (e: unknown) {
       toast.error((e as Error)?.message || "Failed to update L1 stop");
@@ -735,7 +857,9 @@ export function App() {
         pos,
         pxDecimalsMap[pos.coin] ?? 2
       );
-      const matching = openSnaps.find((s) => s.mode === "LIVE" && s.symbol === pos.coin);
+      const matching = openSnaps.find(
+        (s) => s.mode === "LIVE" && s.venue !== "lighter" && s.symbol === pos.coin
+      );
       const settle = await fetchRealTradeSettlement(
         walletAddress,
         pos.coin,
@@ -763,9 +887,9 @@ export function App() {
         setTab("wins");
       }
       toast.success(
-        `Closed ${pos.coin} @ $${settle.exitPx} · ${fmtPnl(settle.grossPnlUsd)} gross (${fmtPnl(settle.netPnlUsd)} net)`
+        `Closed HL ${pos.coin} @ $${settle.exitPx} · ${fmtPnl(settle.grossPnlUsd)} gross (${fmtPnl(settle.netPnlUsd)} net)`
       );
-      await Promise.all([refreshAccountAndChains(walletAddress), refreshGlobalTables()]);
+      await Promise.all([refreshAccountAndChains(walletAddress), refreshGlobalTables("LIVE")]);
     } catch (e: unknown) {
       toast.error((e as Error)?.message || "Close failed");
     } finally {
@@ -773,9 +897,90 @@ export function App() {
     }
   }
 
+  async function handleLockLighterBe(pos: LiveLighterPosition) {
+    if (!lighterCreds || !walletAddress) {
+      toast("Connect your Lighter API key in Wallet & Funds first!");
+      setTab("wallet");
+      return;
+    }
+    setBusyAction(`lt-be-${pos.symbol}`);
+    try {
+      const matching = openSnaps.find(
+        (s) => s.mode === "LIVE" && s.venue === "lighter" && s.symbol === pos.symbol
+      );
+      const tpPx =
+        matching?.tpPx || (pos.side === "LONG" ? pos.avgEntry * 1.016 : pos.avgEntry * 0.984);
+      const res = await ratchetRealLighterBe(lighterCreds, pos, tpPx);
+      if (matching) {
+        const updated = await lockDbSnapBe(matching.id, res.newSlPx);
+        if (updated) applySession(updated.session);
+      }
+      playSfx("ratchet", sfxOn);
+      toast.success(`Lighter ${pos.symbol} OCO ratcheted to BE+ ($${res.newSlPx}) 🔒`);
+      await refreshAccountAndChains(walletAddress);
+    } catch (e: unknown) {
+      toast.error((e as Error)?.message || "Lighter BE+ ratchet failed");
+    } finally {
+      setBusyAction(null);
+    }
+  }
+
+  async function handleCloseLighter(pos: LiveLighterPosition) {
+    if (!lighterCreds || !walletAddress) {
+      toast("Connect your Lighter API key in Wallet & Funds first!");
+      setTab("wallet");
+      return;
+    }
+    setBusyAction(`lt-close-${pos.symbol}`);
+    try {
+      const { exitPx } = await closeRealLighterPosition(lighterCreds, pos);
+      const pnlUsd = Number(
+        ((pos.side === "LONG" ? exitPx - pos.avgEntry : pos.avgEntry - exitPx) * pos.size).toFixed(4)
+      );
+      const matching = openSnaps.find(
+        (s) => s.mode === "LIVE" && s.venue === "lighter" && s.symbol === pos.symbol
+      );
+      if (matching) {
+        const closed = await closeDbSnap(matching.id, exitPx, "MANUAL", {
+          entryPxOverride: pos.avgEntry,
+          grossPnlUsd: pnlUsd,
+          feeUsd: 0,
+          pnlUsdOverride: pnlUsd,
+        });
+        if (closed) {
+          applySession(closed.session);
+          setSharedSnap(null);
+          setSelectedReceiptId(closed.snap.id);
+        }
+      }
+      playSfx(pnlUsd > 0 ? "win" : "loss", sfxOn);
+      if (pnlUsd > 0) {
+        confetti({ particleCount: 95, spread: 82, origin: { y: 0.7 }, colors: CONFETTI_COLORS });
+        setTab("wins");
+      }
+      toast.success(`Closed Lighter ${pos.symbol} (0% Fee!) @ $${exitPx.toFixed(2)} · ${fmtPnl(pnlUsd)}`);
+      await Promise.all([refreshAccountAndChains(walletAddress), refreshGlobalTables("LIVE")]);
+    } catch (e: unknown) {
+      toast.error((e as Error)?.message || "Lighter close failed");
+    } finally {
+      setBusyAction(null);
+    }
+  }
+
   const paperOpens = openSnaps.filter((s) => s.mode === "PAPER");
-  const liveCount = mode === "PAPER" ? paperOpens.length : hlAccount?.positions.length || 0;
-  const winsCount = closedSnaps.filter((t) => t.pnlUsd > 0).length;
+  const liveLtOpens = (lighterAccount?.positions || []).filter((p) => p.size > 0);
+  const liveCount =
+    mode === "PAPER" ? paperOpens.length : (hlAccount?.positions.length || 0) + liveLtOpens.length;
+  const winsCount = closedSnaps.filter((t) => t.mode === mode && t.pnlUsd > 0).length;
+
+  const activeVenueFreeUsd =
+    liveVenue === "lighter"
+      ? lighterAccount?.available ?? chainBalances?.lighterAvailable ?? 0
+      : hlAccount?.accountValue ?? 0;
+
+  const totalRealEquityUsd =
+    (hlAccount?.accountValue ?? 0) +
+    (lighterAccount?.collateral ?? chainBalances?.lighterCollateral ?? 0);
 
   const activeMarket = useMemo(() => {
     const found = markets.find((m) => m.symbol === selectedSymbol) || markets[0] || null;
@@ -787,11 +992,11 @@ export function App() {
   const activeChartPlan = useMemo(() => {
     if (!activeMarket) return null;
     const maxCap =
-      mode === "LIVE" && hlAccount?.accountValue
-        ? Math.max(12, hlAccount.accountValue * Math.min(activeMarket.maxLeverage || 10, 8) * 0.85)
+      mode === "LIVE" && activeVenueFreeUsd > 0
+        ? Math.max(12, activeVenueFreeUsd * Math.min(activeMarket.maxLeverage || 10, 8) * 0.85)
         : undefined;
     return buildScalpPlan(activeMarket, riskUsd, maxCap);
-  }, [activeMarket, riskUsd, mode, hlAccount?.accountValue]);
+  }, [activeMarket, riskUsd, mode, activeVenueFreeUsd]);
 
   const headerMood: TeddyMood =
     liveCount > 0
@@ -803,13 +1008,55 @@ export function App() {
           : "idle";
 
   const isMobileWinsDark = tab === "wins";
+  const isLiveMode = mode === "LIVE";
 
   return (
-    <div className={`min-h-full w-full overflow-x-clip ${isMobileWinsDark ? "bg-ink lg:bg-transparent" : ""}`}>
+    <div
+      className={`min-h-full w-full overflow-x-clip transition-colors duration-200 ${
+        isMobileWinsDark
+          ? "bg-ink lg:bg-transparent"
+          : isLiveMode
+            ? "live-desk-bg"
+            : "practice-arena-bg"
+      }`}
+    >
+      {HAS_PRIVY && (
+        <PrivySyncBridge
+          onControls={setPrivyControls}
+          onPrivyWalletReady={handlePrivyWalletReady}
+        />
+      )}
+
+      {/* UNMISTAKABLE TOP MODE ISOLATION RIBBON */}
+      <div
+        className={`w-full border-b-[2.5px] border-ink px-3 py-1.5 text-[11.5px] font-black flex items-center justify-center gap-3 ${
+          isLiveMode ? "bg-ink text-white" : "bg-lemon text-ink"
+        }`}
+      >
+        <span className="inline-flex items-center gap-1.5">
+          {isLiveMode ? (
+            <>
+              <span className="w-2 h-2 rounded-full bg-long animate-pulse inline-block" />
+              REAL MONEY DESK · Equity ${totalRealEquityUsd.toFixed(2)} (0% Fee Lighter + HL)
+            </>
+          ) : (
+            <>🎮 PRACTICE ARENA · ${(dbUser?.paperCash ?? 1000).toFixed(2)} PLAY MONEY · ZERO RISK</>
+          )}
+        </span>
+        <button
+          onClick={() => setMode(isLiveMode ? "PAPER" : "LIVE")}
+          className={`px-2.5 py-0.5 rounded-full border-2 border-ink text-[10.5px] font-black press ${
+            isLiveMode ? "bg-lemon text-ink" : "bg-ink text-long"
+          }`}
+        >
+          {isLiveMode ? "Switch to Practice" : "Switch to Real USDC →"}
+        </button>
+      </div>
+
       <div className="mx-auto w-full max-w-[440px] lg:max-w-[1220px] min-h-full relative overflow-x-clip lg:px-6 lg:pb-10">
-        {/* Global Neo-Cute Header */}
+        {/* Global Header */}
         <header
-          className={`px-4 sm:px-5 lg:px-0 pt-4 pb-2 ${
+          className={`px-4 sm:px-5 lg:px-0 pt-3.5 pb-2 ${
             isMobileWinsDark ? "hidden lg:block" : "block"
           }`}
         >
@@ -825,14 +1072,18 @@ export function App() {
               <div>
                 <div className="font-display font-bold text-[22px] leading-none tracking-tight flex items-center gap-2">
                   SnapPerp
-                  <span className="hidden sm:inline-block text-[10px] font-black px-2 py-0.5 rounded-full bg-aqua border-2 border-ink">
-                    LIVE 3-DEX
+                  <span
+                    className={`hidden sm:inline-block text-[10px] font-black px-2 py-0.5 rounded-full border-2 border-ink ${
+                      isLiveMode ? "bg-long text-ink" : "bg-lilac text-ink"
+                    }`}
+                  >
+                    {isLiveMode ? "REAL DESK" : "PRACTICE"}
                   </span>
                 </div>
                 <div className="text-[11.5px] text-muted font-extrabold mt-0.5">
-                  {mode === "PAPER"
-                    ? `${dbUser?.handle || "Practice"} · $${(dbUser?.paperCash ?? 1000).toFixed(0)} play USDC`
-                    : `${dbUser?.handle || "Live"} · HL $${(hlAccount?.accountValue ?? 0).toFixed(2)}`}
+                  {isLiveMode
+                    ? `${dbUser?.handle || "Trader"} · LT $${(lighterAccount?.collateral ?? 0).toFixed(2)} · HL $${(hlAccount?.accountValue ?? 0).toFixed(2)}`
+                    : `${dbUser?.handle || "Cub"} · $${(dbUser?.paperCash ?? 1000).toFixed(0)} play USDC`}
                 </div>
               </div>
             </div>
@@ -840,16 +1091,20 @@ export function App() {
             {/* Desktop Center Nav Pills */}
             <div className="hidden lg:flex items-center gap-1.5 bg-white p-1.5 rounded-full border-[2.5px] border-ink shadow-[4px_4px_0_#16122b]">
               {[
-                { id: "cards" as const, label: "Cards" },
-                { id: "live" as const, label: liveCount > 0 ? `Live (${liveCount})` : "Live" },
+                { id: "cards" as const, label: isLiveMode ? "Trade" : "Practice" },
+                { id: "live" as const, label: liveCount > 0 ? `Open (${liveCount})` : "Open" },
                 { id: "wins" as const, label: "Receipts" },
-                { id: "wallet" as const, label: "Wallet & Funds" },
+                { id: "wallet" as const, label: isLiveMode ? "Funds & Keys" : "Challenge" },
               ].map((t) => (
                 <button
                   key={t.id}
                   onClick={() => setTab(t.id)}
                   className={`px-4 py-1.5 rounded-full font-display font-bold text-sm transition-colors ${
-                    tab === t.id ? "bg-lemon text-ink border-2 border-ink" : "text-muted hover:text-ink"
+                    tab === t.id
+                      ? isLiveMode
+                        ? "bg-long text-ink border-2 border-ink"
+                        : "bg-lemon text-ink border-2 border-ink"
+                      : "text-muted hover:text-ink"
                   }`}
                 >
                   {t.label}
@@ -869,34 +1124,33 @@ export function App() {
             </div>
           </div>
 
-          {/* Status Chips Bar */}
+          {/* Mobile / Quick Status Chips */}
           <div className="flex items-center gap-1.5 pt-2.5 overflow-x-auto no-scrollbar">
-            <button
-              onClick={() => setMode((m) => (m === "PAPER" ? "LIVE" : "PAPER"))}
-              className={`chip press ${mode === "LIVE" ? "bg-aqua" : "bg-lilac"}`}
-              title="Tap to switch Practice / Real USDC"
-            >
-              <Drop />
-              {mode === "LIVE"
-                ? `HL $${(hlAccount?.accountValue ?? 0).toFixed(2)}`
-                : "Practice $1k"}
-            </button>
-
             {walletAddress ? (
               <button onClick={() => setTab("wallet")} className="chip bg-white font-mono text-[11px] press">
+                {walletSession?.walletName ? `${walletSession.walletName} · ` : ""}
                 {shortAddr(walletAddress)}
               </button>
             ) : (
               <button
                 onClick={() => setConnectModalOpen(true)}
                 disabled={busyAction === "connect"}
-                className="chip bg-white press"
+                className="chip bg-lemon press"
               >
-                Connect
+                ⚡ 1-Tap Login
               </button>
             )}
 
-            <button onClick={() => setTab("wallet")} className="chip bg-lemon ml-auto press">
+            {isLiveMode && (
+              <button
+                onClick={() => setLiveVenue((v) => (v === "lighter" ? "hyperliquid" : "lighter"))}
+                className={`chip press ${liveVenue === "lighter" ? "bg-long-tint text-long-ink" : "bg-aqua"}`}
+              >
+                {liveVenue === "lighter" ? "⚡ Lighter (0% Fee)" : "💧 Hyperliquid L1"}
+              </button>
+            )}
+
+            <button onClick={() => setTab("wallet")} className="chip bg-white ml-auto press">
               {(dbUser?.xp ?? 120).toLocaleString()} XP
             </button>
           </div>
@@ -915,7 +1169,11 @@ export function App() {
                     mids={mids}
                     loading={loadingWalls}
                     mode={mode}
-                    liveAccountValue={hlAccount?.accountValue}
+                    liveVenue={liveVenue}
+                    onChangeLiveVenue={setLiveVenue}
+                    lighterAvailable={lighterAccount?.available ?? chainBalances?.lighterAvailable ?? 0}
+                    hlAvailable={hlAccount?.withdrawable ?? 0}
+                    liveAccountValue={activeVenueFreeUsd}
                     riskUsd={riskUsd}
                     setRiskUsd={setRiskUsd}
                     busy={busySnap}
@@ -927,6 +1185,7 @@ export function App() {
                 {tab === "tables" && (
                   <div className="lg:hidden pt-1">
                     <TradingTablesView
+                      mode={mode}
                       markets={markets}
                       selectedSymbol={selectedSymbol}
                       myOpenSnaps={openSnaps}
@@ -946,7 +1205,7 @@ export function App() {
                       }}
                       onRefreshTables={() => {
                         refreshWalls();
-                        refreshGlobalTables();
+                        refreshGlobalTables(mode);
                       }}
                     />
                   </div>
@@ -959,6 +1218,7 @@ export function App() {
                 mode={mode}
                 paperPositions={paperOpens}
                 hlAccount={hlAccount}
+                lighterAccount={lighterAccount}
                 mids={mids}
                 pxDecimalsMap={pxDecimalsMap}
                 busyAction={busyAction}
@@ -966,6 +1226,8 @@ export function App() {
                 onClosePaper={handleClosePaper}
                 onLockRealBe={handleLockRealBe}
                 onCloseReal={handleCloseReal}
+                onLockLighterBe={handleLockLighterBe}
+                onCloseLighter={handleCloseLighter}
                 onFindWall={() => setTab("cards")}
                 onOpenWins={() => setTab("wins")}
               />
@@ -973,6 +1235,7 @@ export function App() {
 
             {tab === "wins" && (
               <WinsStudioView
+                mode={mode}
                 closedTrades={closedSnaps}
                 selectedReceiptId={selectedReceiptId}
                 sharedSnap={sharedSnap}
@@ -994,11 +1257,26 @@ export function App() {
                 walletAddress={walletAddress}
                 walletName={walletSession?.walletName ?? null}
                 hlAccount={hlAccount}
+                lighterAccount={lighterAccount}
+                lighterCreds={lighterCreds}
                 chainBalances={chainBalances}
                 busyAction={busyAction}
                 onSaveHandle={handleSaveHandle}
                 onOpenConnectModal={() => setConnectModalOpen(true)}
                 onDisconnectWallet={handleDisconnectWallet}
+                onSaveLighterCreds={(creds) => {
+                  if (!walletAddress) return;
+                  saveLighterCreds(walletAddress, creds);
+                  setLighterCreds(loadLighterCreds(walletAddress));
+                  setLiveVenue("lighter");
+                  playSfx("win", sfxOn);
+                  toast.success(`Lighter 0%-Fee Key #${creds.apiKeyIndex} armed in your browser!`);
+                }}
+                onClearLighterCreds={() => {
+                  clearLighterCreds(walletAddress);
+                  setLighterCreds(null);
+                  toast("Lighter browser key removed.");
+                }}
                 onEnableOneTap={handleEnableOneTap}
                 onTransferSpotToPerp={handleTransferSpotToPerp}
                 onBindReferral={handleBindReferral}
@@ -1038,6 +1316,7 @@ export function App() {
             )}
 
             <TradingTablesView
+              mode={mode}
               markets={markets}
               selectedSymbol={selectedSymbol}
               myOpenSnaps={openSnaps}
@@ -1057,7 +1336,7 @@ export function App() {
               }}
               onRefreshTables={() => {
                 refreshWalls();
-                refreshGlobalTables();
+                refreshGlobalTables(mode);
               }}
               compact
             />
@@ -1070,7 +1349,12 @@ export function App() {
           open={connectModalOpen}
           onClose={() => setConnectModalOpen(false)}
           discoveredWallets={discoveredWallets}
+          privyAvailable={HAS_PRIVY && Boolean(privyControls?.ready)}
           busy={busyAction === "connect"}
+          onPrivyLogin={() => {
+            setConnectModalOpen(false);
+            privyControls?.login();
+          }}
           onSelectInjected={handleSelectInjected}
           onSelectWalletConnect={handleSelectWalletConnect}
         />

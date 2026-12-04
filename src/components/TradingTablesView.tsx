@@ -20,6 +20,7 @@ function timeAgo(ts: number): string {
 }
 
 export default function TradingTablesView({
+  mode,
   markets,
   selectedSymbol,
   myOpenSnaps,
@@ -33,6 +34,7 @@ export default function TradingTablesView({
   onRefreshTables,
   compact = false,
 }: {
+  mode: "PAPER" | "LIVE";
   markets: MarketWallSnapshot[];
   selectedSymbol: string;
   myOpenSnaps: DbSnapRecord[];
@@ -47,13 +49,13 @@ export default function TradingTablesView({
   compact?: boolean;
 }) {
   const [subTab, setSubTab] = useState<TableTab>("scanner");
-  const [snapFilter, setSnapFilter] = useState<"ALL" | "OPEN" | "WINS" | "LIVE">("ALL");
+  const [snapFilter, setSnapFilter] = useState<"ALL" | "OPEN" | "WINS">("ALL");
 
-  const allMySnaps = [...myOpenSnaps, ...myClosedSnaps];
+  // Strict dataset isolation: Practice Mode ONLY sees PAPER snaps; Real Mode ONLY sees LIVE snaps!
+  const allMySnaps = [...myOpenSnaps, ...myClosedSnaps].filter((s) => s.mode === mode);
   const filteredMySnaps = allMySnaps.filter((s) => {
     if (snapFilter === "OPEN") return s.status === "OPEN";
     if (snapFilter === "WINS") return s.status === "CLOSED" && s.pnlUsd > 0;
-    if (snapFilter === "LIVE") return s.mode === "LIVE";
     return true;
   });
 
@@ -80,15 +82,23 @@ export default function TradingTablesView({
             { id: "scanner" as const, label: "Wall Matrix", icon: <Layers className="w-3.5 h-3.5" /> },
             {
               id: "snaps" as const,
-              label: `My Snaps (${allMySnaps.length})`,
+              label: mode === "LIVE" ? `Real Snaps (${allMySnaps.length})` : `Practice Snaps (${allMySnaps.length})`,
               icon: <Activity className="w-3.5 h-3.5" />,
             },
+            ...(mode === "LIVE"
+              ? [
+                  {
+                    id: "hlfills" as const,
+                    label: `HL Fills (${hlFills.length})`,
+                    icon: <CheckCircle2 className="w-3.5 h-3.5" />,
+                  },
+                ]
+              : []),
             {
-              id: "hlfills" as const,
-              label: `HL Fills (${hlFills.length})`,
-              icon: <CheckCircle2 className="w-3.5 h-3.5" />,
+              id: "leaderboard" as const,
+              label: mode === "LIVE" ? "Live Leaders" : "Practice Leaders",
+              icon: <Trophy className="w-3.5 h-3.5" />,
             },
-            { id: "leaderboard" as const, label: "Leaderboard", icon: <Trophy className="w-3.5 h-3.5" /> },
           ].map((t) => (
             <button
               key={t.id}
@@ -204,7 +214,7 @@ export default function TradingTablesView({
         <div className="bg-white rounded-[22px] sticker overflow-hidden">
           <div className="flex items-center justify-between gap-2 px-3 py-2.5 bg-ground border-b-2 border-ink">
             <div className="flex gap-1.5">
-              {(["ALL", "OPEN", "WINS", "LIVE"] as const).map((f) => (
+              {(["ALL", "OPEN", "WINS"] as const).map((f) => (
                 <button
                   key={f}
                   onClick={() => setSnapFilter(f)}
@@ -216,7 +226,9 @@ export default function TradingTablesView({
                 </button>
               ))}
             </div>
-            <span className="text-[10.5px] font-extrabold text-muted">Synced to SQLite DB</span>
+            <span className="text-[10.5px] font-extrabold text-muted">
+              {mode === "LIVE" ? "Real Money DB Ledger" : "Practice Arena DB"}
+            </span>
           </div>
 
           {filteredMySnaps.length === 0 ? (
@@ -308,8 +320,8 @@ export default function TradingTablesView({
         </div>
       )}
 
-      {/* TAB 2B: VERIFIED ON-CHAIN HYPERLIQUID FILLS (MATCHES HYPERDASH 100%) */}
-      {subTab === "hlfills" && (
+      {/* TAB 2B: VERIFIED ON-CHAIN HYPERLIQUID FILLS (REAL MODE ONLY) */}
+      {subTab === "hlfills" && mode === "LIVE" && (
         <div className="bg-white rounded-[22px] sticker overflow-hidden">
           <div className="px-3.5 py-2 bg-aqua border-b-2 border-ink font-display font-bold text-sm flex items-center justify-between">
             <span>⚡ Verified Hyperliquid L1 Fills</span>

@@ -11,6 +11,7 @@ const APP_ORIGIN =
   (typeof window !== "undefined" ? window.location.origin : "https://snapperp.tech");
 
 export default function WinsStudioView({
+  mode,
   closedTrades,
   selectedReceiptId,
   sharedSnap,
@@ -18,6 +19,7 @@ export default function WinsStudioView({
   user,
   onFindWall,
 }: {
+  mode: "PAPER" | "LIVE";
   closedTrades: DbSnapRecord[];
   selectedReceiptId: string | null;
   sharedSnap: DbSnapRecord | null;
@@ -26,7 +28,6 @@ export default function WinsStudioView({
   onFindWall: () => void;
 }) {
   const [selectedId, setSelectedId] = useState<string | null>(selectedReceiptId);
-  const [modeFilter, setModeFilter] = useState<"ALL" | "LIVE" | "PAPER">("ALL");
   const [busy, setBusy] = useState(false);
   const cardRef = useRef<HTMLDivElement>(null);
 
@@ -34,9 +35,8 @@ export default function WinsStudioView({
     if (selectedReceiptId) setSelectedId(selectedReceiptId);
   }, [selectedReceiptId]);
 
-  const scopedTrades = closedTrades.filter((t) =>
-    modeFilter === "ALL" ? true : t.mode === modeFilter
-  );
+  // Strict dataset isolation: Practice Mode ONLY displays PAPER receipts; Real Mode ONLY displays LIVE receipts!
+  const scopedTrades = closedTrades.filter((t) => t.mode === mode);
   const wins = scopedTrades.filter((t) => t.pnlUsd > 0);
   const totalNet = scopedTrades.reduce((a, t) => a + t.pnlUsd, 0);
   const winRate = scopedTrades.length ? Math.round((wins.length / scopedTrades.length) * 100) : 0;
@@ -44,9 +44,7 @@ export default function WinsStudioView({
   const activeTrade =
     sharedSnap ||
     scopedTrades.find((t) => t.id === selectedId) ||
-    closedTrades.find((t) => t.id === selectedId) ||
     scopedTrades[0] ||
-    closedTrades[0] ||
     null;
 
   const refCode = sharedSnap?.refCode || user?.refCode || "SNAPPERP";
@@ -131,7 +129,11 @@ export default function WinsStudioView({
             </button>
           )}
           <div className="font-display font-bold text-[19px] text-lemon">
-            {sharedSnap ? `${handle}'s Snap` : "Your receipts"}
+            {sharedSnap
+              ? `${handle}'s Snap`
+              : mode === "LIVE"
+                ? "Real Money Receipts"
+                : "Practice Receipts"}
           </div>
         </div>
         {!sharedSnap && (
@@ -152,25 +154,6 @@ export default function WinsStudioView({
         )}
       </div>
 
-      {/* Separate Live L1 vs Practice filter so real PnL never mixes with play money */}
-      {!sharedSnap && (
-        <div className="flex gap-1.5">
-          {(["ALL", "LIVE", "PAPER"] as const).map((m) => (
-            <button
-              key={m}
-              onClick={() => setModeFilter(m)}
-              className={`px-3 py-1 rounded-full text-[11px] font-extrabold border ${
-                modeFilter === m
-                  ? "bg-lemon text-ink border-black"
-                  : "bg-white/10 text-white/80 border-white/20"
-              }`}
-            >
-              {m === "ALL" ? "All" : m === "LIVE" ? "⚡ Live L1" : "🎮 Practice"}
-            </button>
-          ))}
-        </div>
-      )}
-
       {/* Shareable Sticker Receipt Card */}
       <div
         ref={cardRef}
@@ -180,7 +163,11 @@ export default function WinsStudioView({
         <Teddy size={102} mood={isWin ? (activeTrade.rMultiple >= 1.5 ? "rich" : "happy") : "sad"} />
         <div className="text-[12.5px] font-extrabold text-muted text-center">
           {handle} · {activeTrade.symbol} {activeTrade.side.toLowerCase()} ·{" "}
-          {activeTrade.mode === "LIVE" ? "Hyperliquid L1" : "Practice"}
+          {activeTrade.mode === "LIVE"
+            ? activeTrade.venue === "lighter"
+              ? "Lighter L2 (0% Fee)"
+              : "Hyperliquid L1"
+            : "Practice Arena"}
         </div>
         <div
           className={`font-display font-bold text-[48px] leading-none ${

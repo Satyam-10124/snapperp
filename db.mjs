@@ -62,10 +62,11 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS idx_users_ref ON users(referred_by);
 `);
 
-// Safe idempotent schema migrations for exact fee & gross PnL accounting
+// Safe idempotent schema migrations for exact fee, gross PnL, and venue separation
 for (const sql of [
   "ALTER TABLE snaps ADD COLUMN gross_pnl_usd REAL NOT NULL DEFAULT 0",
   "ALTER TABLE snaps ADD COLUMN fee_usd REAL NOT NULL DEFAULT 0",
+  "ALTER TABLE snaps ADD COLUMN venue TEXT NOT NULL DEFAULT 'hyperliquid'",
 ]) {
   try {
     db.exec(sql);
@@ -108,6 +109,32 @@ function formatUserRow(row) {
   const refCountRow = db
     .prepare("SELECT COUNT(*) AS cnt FROM users WHERE referred_by = ?")
     .get(row.ref_code);
+
+  const paperAgg = db
+    .prepare(
+      `SELECT
+         COUNT(*) AS snaps_count,
+         COALESCE(SUM(notional_usd), 0) AS volume_usd,
+         COALESCE(SUM(CASE WHEN status='CLOSED' THEN pnl_usd ELSE 0 END), 0) AS pnl_usd,
+         COALESCE(SUM(CASE WHEN status='CLOSED' AND pnl_usd > 0 THEN 1 ELSE 0 END), 0) AS wins,
+         COALESCE(SUM(CASE WHEN status='CLOSED' AND pnl_usd <= 0 THEN 1 ELSE 0 END), 0) AS losses
+       FROM snaps WHERE user_id = ? AND mode = 'PAPER'`
+    )
+    .get(row.id);
+
+  const liveAgg = db
+    .prepare(
+      `SELECT
+         COUNT(*) AS snaps_count,
+         COALESCE(SUM(notional_usd), 0) AS volume_usd,
+         COALESCE(SUM(CASE WHEN status='CLOSED' THEN pnl_usd ELSE 0 END), 0) AS pnl_usd,
+         COALESCE(SUM(CASE WHEN status='CLOSED' THEN gross_pnl_usd ELSE 0 END), 0) AS gross_pnl_usd,
+         COALESCE(SUM(CASE WHEN status='CLOSED' AND pnl_usd > 0 THEN 1 ELSE 0 END), 0) AS wins,
+         COALESCE(SUM(CASE WHEN status='CLOSED' AND pnl_usd <= 0 THEN 1 ELSE 0 END), 0) AS losses
+       FROM snaps WHERE user_id = ? AND mode = 'LIVE'`
+    )
+    .get(row.id);
+
   return {
     id: row.id,
     walletAddress: row.wallet_address,
@@ -123,6 +150,21 @@ function formatUserRow(row) {
     lossesCount: Number(row.losses_count || 0),
     totalVolumeUsd: Number(row.total_volume_usd || 0),
     totalPnlUsd: Number(row.total_pnl_usd || 0),
+    paperStats: {
+      snapsCount: Number(paperAgg?.snaps_count || 0),
+      volumeUsd: Number(Number(paperAgg?.volume_usd || 0).toFixed(2)),
+      pnlUsd: Number(Number(paperAgg?.pnl_usd || 0).toFixed(2)),
+      wins: Number(paperAgg?.wins || 0),
+      losses: Number(paperAgg?.losses || 0),
+    },
+    liveStats: {
+      snapsCount: Number(liveAgg?.snaps_count || 0),
+      volumeUsd: Number(Number(liveAgg?.volume_usd || 0).toFixed(2)),
+      pnlUsd: Number(Number(liveAgg?.pnl_usd || 0).toFixed(4)),
+      grossPnlUsd: Number(Number(liveAgg?.gross_pnl_usd || 0).toFixed(4)),
+      wins: Number(liveAgg?.wins || 0),
+      losses: Number(liveAgg?.losses || 0),
+    },
     antiTilt: Boolean(row.anti_tilt),
     createdAt: Number(row.created_at),
     lastSeenAt: Number(row.last_seen_at),
@@ -140,6 +182,7 @@ function formatSnapRow(row) {
     symbol: row.symbol,
     side: row.side,
     mode: row.mode,
+    venue: row.venue || (row.mode === "PAPER" ? "paper" : "hyperliquid"),
     status: row.status,
     size: Number(row.size),
     notionalUsd: Number(row.notional_usd),
@@ -291,28 +334,35 @@ export function createSnap(userId, payload) {
   const symbol = String(payload.symbol || "BTC").toUpperCase().slice(0, 12);
   const side = payload.side === "SHORT" ? "SHORT" : "LONG";
   const mode = payload.mode === "LIVE" ? "LIVE" : "PAPER";
+  const venue =
+    mode === "PAPER"
+      ? "paper"
+      : payload.venue === "lighter"
+        ? "lighter"
+        : "hyperliquid";
   const size = Math.max(0, Number(payload.size || 0));
   const notionalUsd = Math.max(0, Number(payload.notionalUsd || 0));
   const entryPx = Math.max(0, Number(payload.entryPx || 0));
   const slPx = Math.max(0, Number(payload.slPx || 0));
   const tpPx = Math.max(0, Number(payload.tpPx || 0));
   const beTriggerPx = Math.max(0, Number(payload.beTriggerPx || entryPx));
-  const riskUsd = Math.max(0.25, Number(payload.riskUsd || 1));
+  const riskUsd = Math.max(0.05, Number(payload.riskUsd || 1));
   const vibeTag = String(payload.vibeTag || "").slice(0, 60);
   const txHash = payload.txHash ? String(payload.txHash).slice(0, 120) : null;
 
   db.prepare(
     `INSERT OR REPLACE INTO snaps (
-      id, user_id, symbol, side, mode, status, size, notional_usd,
+      id, user_id, symbol, side, mode, venue, status, size, notional_usd,
       entry_px, sl_px, tp_px, be_trigger_px, be_locked, risk_usd,
       vibe_tag, tx_hash, opened_at
-    ) VALUES (?, ?, ?, ?, ?, 'OPEN', ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?)`
+    ) VALUES (?, ?, ?, ?, ?, ?, 'OPEN', ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?)`
   ).run(
     id,
     userId,
     symbol,
     side,
     mode,
+    venue,
     size,
     notionalUsd,
     entryPx,
@@ -445,43 +495,66 @@ export function getPublicSnap(snapId) {
   return formatSnapRow(row);
 }
 
-export function getRecentGlobalSnaps(limit = 30) {
-  const rows = db
-    .prepare(
-      `SELECT s.*, u.handle, u.wallet_address, u.ref_code
-       FROM snaps s
-       JOIN users u ON u.id = s.user_id
-       ORDER BY COALESCE(s.closed_at, s.opened_at) DESC
-       LIMIT ?`
-    )
-    .all(Math.min(100, Math.max(1, Number(limit) || 30)));
+export function getRecentGlobalSnaps(limit = 30, mode = null) {
+  const lim = Math.min(100, Math.max(1, Number(limit) || 30));
+  const cleanMode = mode === "LIVE" || mode === "PAPER" ? mode : null;
+  const rows = cleanMode
+    ? db
+        .prepare(
+          `SELECT s.*, u.handle, u.wallet_address, u.ref_code
+           FROM snaps s
+           JOIN users u ON u.id = s.user_id
+           WHERE s.mode = ?
+           ORDER BY COALESCE(s.closed_at, s.opened_at) DESC
+           LIMIT ?`
+        )
+        .all(cleanMode, lim)
+    : db
+        .prepare(
+          `SELECT s.*, u.handle, u.wallet_address, u.ref_code
+           FROM snaps s
+           JOIN users u ON u.id = s.user_id
+           ORDER BY COALESCE(s.closed_at, s.opened_at) DESC
+           LIMIT ?`
+        )
+        .all(lim);
   return rows.map(formatSnapRow);
 }
 
-export function getLeaderboard(limit = 25) {
+export function getLeaderboard(limit = 25, mode = null) {
+  const lim = Math.min(50, Math.max(1, Number(limit) || 25));
+  const cleanMode = mode === "LIVE" || mode === "PAPER" ? mode : "PAPER";
+
   const rows = db
     .prepare(
       `SELECT u.*,
-        (SELECT COUNT(*) FROM snaps s WHERE s.user_id = u.id) AS snaps_count,
+        COUNT(s.id) AS snaps_count,
+        COALESCE(SUM(s.notional_usd), 0) AS mode_volume_usd,
+        COALESCE(SUM(CASE WHEN s.status='CLOSED' THEN s.pnl_usd ELSE 0 END), 0) AS mode_pnl_usd,
+        COALESCE(SUM(CASE WHEN s.status='CLOSED' AND s.pnl_usd > 0 THEN 1 ELSE 0 END), 0) AS mode_wins,
+        COALESCE(SUM(CASE WHEN s.status='CLOSED' AND s.pnl_usd <= 0 THEN 1 ELSE 0 END), 0) AS mode_losses,
         (SELECT COUNT(*) FROM users r WHERE r.referred_by = u.ref_code) AS ref_count
        FROM users u
-       WHERE u.xp > 120 OR (SELECT COUNT(*) FROM snaps s WHERE s.user_id = u.id) > 0 OR u.wallet_address IS NOT NULL
-       ORDER BY u.xp DESC, u.total_pnl_usd DESC, u.last_seen_at DESC
+       JOIN snaps s ON s.user_id = u.id AND s.mode = ?
+       GROUP BY u.id
+       ORDER BY mode_pnl_usd DESC, mode_volume_usd DESC, u.xp DESC
        LIMIT ?`
     )
-    .all(Math.min(50, Math.max(1, Number(limit) || 25)));
+    .all(cleanMode, lim);
 
   const stats = db
     .prepare(
       `SELECT
-         (SELECT COUNT(*) FROM users) AS total_traders,
-         (SELECT COUNT(*) FROM snaps) AS total_snaps,
-         (SELECT COALESCE(SUM(notional_usd), 0) FROM snaps) AS total_volume_usd,
-         (SELECT COUNT(*) FROM snaps WHERE status = 'CLOSED' AND pnl_usd > 0) AS total_wins`
+         COUNT(DISTINCT user_id) AS total_traders,
+         COUNT(*) AS total_snaps,
+         COALESCE(SUM(notional_usd), 0) AS total_volume_usd,
+         COALESCE(SUM(CASE WHEN status = 'CLOSED' AND pnl_usd > 0 THEN 1 ELSE 0 END), 0) AS total_wins
+       FROM snaps WHERE mode = ?`
     )
-    .get();
+    .get(cleanMode);
 
   return {
+    mode: cleanMode,
     platform: {
       totalTraders: Number(stats?.total_traders || 0),
       totalSnaps: Number(stats?.total_snaps || 0),
@@ -489,7 +562,9 @@ export function getLeaderboard(limit = 25) {
       totalWins: Number(stats?.total_wins || 0),
     },
     traders: rows.map((r, i) => {
-      const closed = Number(r.wins_count || 0) + Number(r.losses_count || 0);
+      const wins = Number(r.mode_wins || 0);
+      const losses = Number(r.mode_losses || 0);
+      const closed = wins + losses;
       return {
         rank: i + 1,
         id: r.id,
@@ -499,12 +574,12 @@ export function getLeaderboard(limit = 25) {
         xp: Number(r.xp || 0),
         streak: Number(r.streak || 0),
         bestStreak: Number(r.best_streak || 0),
-        winsCount: Number(r.wins_count || 0),
-        lossesCount: Number(r.losses_count || 0),
+        winsCount: wins,
+        lossesCount: losses,
         snapsCount: Number(r.snaps_count || 0),
-        winRatePct: closed > 0 ? Math.round((Number(r.wins_count || 0) / closed) * 100) : 0,
-        totalVolumeUsd: Number(Number(r.total_volume_usd || 0).toFixed(2)),
-        totalPnlUsd: Number(Number(r.total_pnl_usd || 0).toFixed(2)),
+        winRatePct: closed > 0 ? Math.round((wins / closed) * 100) : 0,
+        totalVolumeUsd: Number(Number(r.mode_volume_usd || 0).toFixed(2)),
+        totalPnlUsd: Number(Number(r.mode_pnl_usd || 0).toFixed(4)),
         referralCount: Number(r.ref_count || 0),
       };
     }),

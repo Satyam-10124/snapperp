@@ -28,6 +28,10 @@ export default function SwipeCardDeck({
   mids,
   loading,
   mode,
+  liveVenue,
+  onChangeLiveVenue,
+  lighterAvailable,
+  hlAvailable,
   liveAccountValue,
   riskUsd,
   setRiskUsd,
@@ -42,6 +46,10 @@ export default function SwipeCardDeck({
   mids: Record<string, number>;
   loading: boolean;
   mode: "PAPER" | "LIVE";
+  liveVenue: "lighter" | "hyperliquid";
+  onChangeLiveVenue: (v: "lighter" | "hyperliquid") => void;
+  lighterAvailable: number;
+  hlAvailable: number;
   liveAccountValue?: number;
   riskUsd: number;
   setRiskUsd: (r: number) => void;
@@ -333,8 +341,51 @@ export default function SwipeCardDeck({
         </AnimatePresence>
       </div>
 
+      {/* Real Mode Execution Venue Picker (Lighter 0% Fee vs Hyperliquid L1) */}
+      {mode === "LIVE" && (
+        <div className="grid grid-cols-2 gap-2 pt-3">
+          <button
+            type="button"
+            onClick={() => onChangeLiveVenue("lighter")}
+            className={`px-3 py-2 rounded-[16px] border-2 border-ink text-left press transition-colors ${
+              liveVenue === "lighter"
+                ? "bg-long-tint shadow-[2px_2px_0_#16122b]"
+                : "bg-white opacity-80"
+            }`}
+          >
+            <div className="flex items-center justify-between text-xs font-black">
+              <span>⚡ Lighter</span>
+              <span className="px-1.5 py-0.5 rounded-full bg-lemon border border-ink text-[9.5px]">
+                0% FEE
+              </span>
+            </div>
+            <div className="text-[10.5px] font-extrabold text-long-ink mt-0.5">
+              Free ${lighterAvailable.toFixed(2)}
+            </div>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onChangeLiveVenue("hyperliquid")}
+            className={`px-3 py-2 rounded-[16px] border-2 border-ink text-left press transition-colors ${
+              liveVenue === "hyperliquid"
+                ? "bg-aqua shadow-[2px_2px_0_#16122b]"
+                : "bg-white opacity-80"
+            }`}
+          >
+            <div className="flex items-center justify-between text-xs font-black">
+              <span>💧 Hyperliquid</span>
+              <span className="text-[9.5px] font-bold text-muted">L1</span>
+            </div>
+            <div className="text-[10.5px] font-extrabold text-ink mt-0.5">
+              Free ${hlAvailable.toFixed(2)}
+            </div>
+          </button>
+        </div>
+      )}
+
       {/* Big Tactile Skip + Snap Action Row */}
-      <div className="flex gap-2.5 pt-5">
+      <div className="flex gap-2.5 pt-4">
         <button
           onClick={skip}
           aria-label="Skip card"
@@ -349,25 +400,26 @@ export default function SwipeCardDeck({
         <button
           onClick={() => onSnap(plan)}
           disabled={busy}
-          className={`flex-1 h-14 rounded-[20px] sticker press flex items-center justify-center gap-2 font-display font-bold text-[19px] text-ink ${
+          className={`flex-1 h-14 rounded-[20px] sticker press flex items-center justify-center gap-2 font-display font-bold text-[18px] text-ink ${
             isLong ? "bg-long" : "bg-short"
           }`}
         >
           <Bolt />
-          {busy ? "Snapping…" : `Snap ${isLong ? "Long" : "Short"}`}
-          {mode === "PAPER" && (
-            <span className="text-xs font-extrabold px-2 py-0.5 rounded-full bg-white/80 border border-ink">
-              play
-            </span>
-          )}
+          {busy
+            ? "Snapping…"
+            : mode === "PAPER"
+              ? `Practice ${isLong ? "Long" : "Short"}`
+              : `Snap ${isLong ? "Long" : "Short"} · ${liveVenue === "lighter" ? "0% Fee" : "HL"}`}
         </button>
       </div>
 
       <div className="flex items-center justify-center gap-1.5 text-[11px] font-extrabold text-muted pt-2.5 pb-28 lg:pb-6 text-center px-4">
         <span>
           {mode === "PAPER"
-            ? "Drag right to snap · tap candle icon for chart · saved to your SnapPerp DB."
-            : "Signs via your non-custodial Hyperliquid 1-Tap session agent · atomic SL & TP on L1."}
+            ? "PRACTICE ARENA: Play money only · real money is completely isolated."
+            : liveVenue === "lighter"
+              ? "REAL USDC on Lighter L2: 0.00% maker & taker fees + native exchange OCO SL/TP."
+              : "REAL USDC on Hyperliquid L1: 1-Tap session agent + atomic exchange SL/TP."}
         </span>
         <button
           onClick={onRefresh}

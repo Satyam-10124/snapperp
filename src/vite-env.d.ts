@@ -7,6 +7,7 @@ interface ImportMetaEnv {
   readonly VITE_LIGHTER_REF_URL?: string;
   readonly VITE_APP_URL?: string;
   readonly VITE_WC_PROJECT_ID?: string;
+  readonly VITE_PRIVY_APP_ID?: string;
 }
 
 interface ImportMeta {

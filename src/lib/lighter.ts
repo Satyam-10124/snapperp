@@ -1,0 +1,176 @@
+import type { ComputedScalpPlan } from "./wall-scanner";
+
+export interface LighterCredentials {
+  accountIndex: number;
+  apiKeyIndex: number;
+  apiPrivateKey: string;
+}
+
+export interface LiveLighterPosition {
+  symbol: string;
+  side: "LONG" | "SHORT";
+  size: number;
+  avgEntry: number;
+  uPnL: number;
+  openOrders: number;
+}
+
+export interface LiveLighterAccountState {
+  found: boolean;
+  accountIndex: number | null;
+  collateral: number;
+  available: number;
+  positions: LiveLighterPosition[];
+}
+
+const LT_KEY_PREFIX = "snapperp_lt_apikey_v1_";
+
+export function loadLighterCreds(walletAddress: string | null): LighterCredentials | null {
+  if (!walletAddress) return null;
+  try {
+    const raw = localStorage.getItem(`${LT_KEY_PREFIX}${walletAddress.toLowerCase()}`);
+    if (!raw) return null;
+    const p = JSON.parse(raw) as LighterCredentials;
+    if (
+      Number.isInteger(p.accountIndex) &&
+      p.accountIndex > 0 &&
+      Number.isInteger(p.apiKeyIndex) &&
+      p.apiKeyIndex >= 3 &&
+      p.apiKeyIndex <= 254 &&
+      typeof p.apiPrivateKey === "string" &&
+      p.apiPrivateKey.length >= 60
+    ) {
+      return p;
+    }
+  } catch {
+    // ignore
+  }
+  return null;
+}
+
+export function saveLighterCreds(walletAddress: string, creds: LighterCredentials): void {
+  if (creds.apiKeyIndex < 3 || creds.apiKeyIndex > 254) {
+    throw new Error("Use a Trading-Only API Key Index between 3 and 254 (never 0–2).");
+  }
+  const cleanPk = creds.apiPrivateKey.trim().replace(/^0x/i, "");
+  if (!/^[a-fA-F0-9]{64,80}$/.test(cleanPk)) {
+    throw new Error("Invalid Lighter API private key hex format.");
+  }
+  localStorage.setItem(
+    `${LT_KEY_PREFIX}${walletAddress.toLowerCase()}`,
+    JSON.stringify({
+      accountIndex: Number(creds.accountIndex),
+      apiKeyIndex: Number(creds.apiKeyIndex),
+      apiPrivateKey: cleanPk,
+    })
+  );
+}
+
+export function clearLighterCreds(walletAddress: string | null): void {
+  if (!walletAddress) return;
+  try {
+    localStorage.removeItem(`${LT_KEY_PREFIX}${walletAddress.toLowerCase()}`);
+  } catch {
+    // ignore
+  }
+}
+
+export async function fetchLiveLighterAccount(address: string): Promise<LiveLighterAccountState> {
+  const res = await fetch(`/api/lighter-account?address=${encodeURIComponent(address)}`);
+  if (!res.ok) {
+    return { found: false, accountIndex: null, collateral: 0, available: 0, positions: [] };
+  }
+  const j = await res.json();
+  return {
+    found: Boolean(j.found),
+    accountIndex: j.accountIndex != null ? Number(j.accountIndex) : null,
+    collateral: Number(j.collateral || 0),
+    available: Number(j.available || 0),
+    positions: Array.isArray(j.positions) ? j.positions : [],
+  };
+}
+
+/**
+ * 100% Non-Custodial 0.00%-Fee Lighter L2 Execution:
+ * User's browser-local trading-only API key (index 3..254, cannot withdraw!) signs via stateless TLS relay.
+ */
+export async function executeRealLighterScalp(
+  creds: LighterCredentials,
+  plan: ComputedScalpPlan
+): Promise<{ avgPx: number; filledSz: number; entryTx: string; ocoTx: string }> {
+  const res = await fetch("/api/lighter/execute", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      accountIndex: creds.accountIndex,
+      apiKeyIndex: creds.apiKeyIndex,
+      apiPrivateKey: creds.apiPrivateKey,
+      symbol: plan.market.symbol,
+      side: plan.market.side,
+      size: plan.size,
+      leverage: plan.leverage,
+      slPx: plan.slPx,
+      tpPx: plan.tpPx,
+    }),
+  });
+  const json = await res.json();
+  if (!res.ok || !json.ok) {
+    throw new Error(json?.error || "Lighter 0%-fee scalp failed");
+  }
+  return {
+    avgPx: Number(json.avgPx || plan.entryPx),
+    filledSz: Number(json.filledSz || plan.size),
+    entryTx: String(json.entryTx || ""),
+    ocoTx: String(json.ocoTx || ""),
+  };
+}
+
+export async function closeRealLighterPosition(
+  creds: LighterCredentials,
+  pos: LiveLighterPosition
+): Promise<{ exitPx: number; txHash: string }> {
+  const res = await fetch("/api/lighter/close", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      accountIndex: creds.accountIndex,
+      apiKeyIndex: creds.apiKeyIndex,
+      apiPrivateKey: creds.apiPrivateKey,
+      symbol: pos.symbol,
+      side: pos.side,
+      size: pos.size,
+    }),
+  });
+  const json = await res.json();
+  if (!res.ok || !json.ok) {
+    throw new Error(json?.error || "Lighter close failed");
+  }
+  return { exitPx: Number(json.exitPx || pos.avgEntry), txHash: String(json.txHash || "") };
+}
+
+export async function ratchetRealLighterBe(
+  creds: LighterCredentials,
+  pos: LiveLighterPosition,
+  tpPx: number
+): Promise<{ newSlPx: number; txHash: string }> {
+  const isLong = pos.side === "LONG";
+  const newSlPx = Number((isLong ? pos.avgEntry * 1.0008 : pos.avgEntry * 0.9992).toPrecision(5));
+  const res = await fetch("/api/lighter/ratchet-be", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      accountIndex: creds.accountIndex,
+      apiKeyIndex: creds.apiKeyIndex,
+      apiPrivateKey: creds.apiPrivateKey,
+      symbol: pos.symbol,
+      side: pos.side,
+      slPx: newSlPx,
+      tpPx,
+    }),
+  });
+  const json = await res.json();
+  if (!res.ok || !json.ok) {
+    throw new Error(json?.error || "Lighter BE+ ratchet failed");
+  }
+  return { newSlPx, txHash: String(json.txHash || "") };
+}
