@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from "react";
 import { AnimatePresence, motion, useMotionValue, useTransform } from "motion/react";
 import { RefreshCw, Sparkles, Info, CandlestickChart, ChevronRight } from "lucide-react";
-import { buildScalpPlan, type ComputedScalpPlan, type MarketWallSnapshot } from "../lib/wall-scanner";
+import { buildScalpPlan, type AssetCategory, type ComputedScalpPlan, type MarketWallSnapshot } from "../lib/wall-scanner";
 import WallMeter from "./WallMeter";
 import CandleChart from "./CandleChart";
 import { Bolt, Stat, fmtPx } from "./Bits";
@@ -10,15 +10,17 @@ import Teddy from "./Teddy";
 const RISK_CHIPS = [1, 2, 5, 10];
 
 function tedCommentary(m: MarketWallSnapshot): string {
-  const abs = Math.abs(m.compositeWallPct);
-  if (m.side === "LONG") {
-    if (abs >= 30) return `Massive +${Math.round(m.compositeWallPct)}% bid wall! Ted smells a bounce.`;
-    if (m.takerBuy5mPct >= 56) return `Buyers rushing in (${Math.round(m.takerBuy5mPct)}% taker flow).`;
-    return `Clean bid shelf stacking below ${m.symbol}.`;
+  if (m.blocked) return `5-Pillar Shield: ${m.verdict || "Wait for cleaner regime"}.`;
+  const sc = m.pillarScore ?? m.compositeWallPct;
+  if (Math.abs(sc) >= 34) {
+    return `★ 5-Pillar A+ ${m.side}! Score ${sc >= 0 ? "+" : ""}${sc.toFixed(0)} · ATR-sized.`;
   }
-  if (abs >= 30) return `Heavy ${Math.round(m.compositeWallPct)}% ask ceiling capping ${m.symbol}!`;
-  if (m.takerBuy5mPct <= 44) return `Sellers hitting bids (${Math.round(100 - m.takerBuy5mPct)}% sell wave).`;
-  return `Ask wall leaning down across books on ${m.symbol}.`;
+  if (m.category === "metals") return `Macro Gold/Silver book: ${m.compositeWallPct >= 0 ? "+" : ""}${Math.round(m.compositeWallPct)}% wall on Lighter.`;
+  if (m.category === "stocks") return `24/7 US Equity wall on ${m.symbol}: ${m.compositeWallPct >= 0 ? "+" : ""}${Math.round(m.compositeWallPct)}%.`;
+  if (m.side === "LONG") {
+    return `5-venue bids +${Math.round(m.compositeWallPct)}% · RSI1h ${m.rsi1h ?? 50}.`;
+  }
+  return `5-venue asks ${Math.round(m.compositeWallPct)}% · RSI1h ${m.rsi1h ?? 50}.`;
 }
 
 export default function SwipeCardDeck({
@@ -59,6 +61,7 @@ export default function SwipeCardDeck({
   onSwipeSound: () => void;
 }) {
   const [cardView, setCardView] = useState<"default" | "chart" | "book">("default");
+  const [catFilter, setCatFilter] = useState<"all" | AssetCategory>("all");
 
   if (loading && markets.length === 0) {
     return (
@@ -66,9 +69,9 @@ export default function SwipeCardDeck({
         <div className="w-28 h-28 rounded-full bg-lilac border-[2.5px] border-ink flex items-center justify-center animate-float">
           <Teddy size={84} mood="idle" />
         </div>
-        <div className="font-display font-bold text-xl">Ted is sniffing the 3-DEX walls…</div>
-        <p className="text-xs font-bold text-muted max-w-[260px]">
-          Scanning live Binance, Hyperliquid &amp; Lighter order books for the cleanest setups.
+        <div className="font-display font-bold text-xl">5-Pillar Engine scanning 18 markets…</div>
+        <p className="text-xs font-bold text-muted max-w-[270px]">
+          Computing 5-venue walls, Coinbase Spot, 15m CVD, 1h RSI, 15m ATR &amp; Kalshi/Polymarket macro across Crypto, Gold &amp; US Stocks.
         </p>
       </div>
     );
@@ -89,9 +92,13 @@ export default function SwipeCardDeck({
     );
   }
 
-  const foundIdx = markets.findIndex((m) => m.symbol === selectedSymbol);
+  const filteredMarkets =
+    catFilter === "all" ? markets : markets.filter((m) => m.category === catFilter);
+  const deckMarkets = filteredMarkets.length ? filteredMarkets : markets;
+
+  const foundIdx = deckMarkets.findIndex((m) => m.symbol === selectedSymbol);
   const safeIdx = foundIdx >= 0 ? foundIdx : 0;
-  const market = markets[safeIdx];
+  const market = deckMarkets[safeIdx];
   const liveMid = mids[market.symbol] || market.livePx;
   const liveMarket = { ...market, livePx: liveMid };
   const maxNotionalCap =
@@ -103,7 +110,7 @@ export default function SwipeCardDeck({
 
   const skip = () => {
     onSwipeSound();
-    const nextMarket = markets[(safeIdx + 1) % markets.length];
+    const nextMarket = deckMarkets[(safeIdx + 1) % deckMarkets.length];
     onSelectSymbol(nextMarket.symbol);
   };
 
@@ -114,26 +121,52 @@ export default function SwipeCardDeck({
 
   return (
     <div className="px-4 sm:px-5 lg:px-0">
+      {/* Asset Class Filter Row (All · Crypto · Metals XAU/XAG · Stocks NVDA/TSLA) */}
+      <div className="flex gap-1.5 pt-2 pb-1">
+        {(
+          [
+            { id: "all", label: "All 18" },
+            { id: "crypto", label: "🔥 Crypto" },
+            { id: "metals", label: "🥇 Gold/Silver" },
+            { id: "stocks", label: "📈 Stocks" },
+          ] as const
+        ).map((c) => (
+          <button
+            key={c.id}
+            onClick={() => {
+              setCatFilter(c.id);
+              const first = c.id === "all" ? markets[0] : markets.find((m) => m.category === c.id);
+              if (first) onSelectSymbol(first.symbol);
+            }}
+            className={`px-2.5 py-1 rounded-full text-[11px] font-black border-2 border-ink press ${
+              catFilter === c.id ? "bg-lemon text-ink" : "bg-white text-muted"
+            }`}
+          >
+            {c.label}
+          </button>
+        ))}
+      </div>
+
       {/* Scrollable coin switcher pills with live side dot */}
-      <div className="flex gap-1.5 pt-2 pb-1 overflow-x-auto no-scrollbar">
-        {markets.map((c, i) => {
+      <div className="flex gap-1.5 pt-1 pb-1 overflow-x-auto no-scrollbar">
+        {deckMarkets.map((c, i) => {
           const active = i === safeIdx;
           const longDot = c.side === "LONG";
           return (
             <button
               key={c.symbol}
               onClick={() => selectCoin(c.symbol)}
-              className={`shrink-0 h-10 px-3 rounded-[14px] font-extrabold text-[13px] sticker-sm press flex items-center gap-1.5 ${
+              className={`shrink-0 h-9 px-2.5 rounded-[13px] font-extrabold text-[12.5px] sticker-sm press flex items-center gap-1.5 ${
                 active ? "bg-aqua text-ink" : "bg-white text-ink"
               }`}
             >
               <span
                 className={`w-2 h-2 rounded-full border border-ink ${
-                  longDot ? "bg-long" : "bg-short"
+                  c.blocked ? "bg-lemon" : longDot ? "bg-long" : "bg-short"
                 }`}
               />
               {c.symbol}
-              {i === 0 && <span className="text-[10px]">🔥</span>}
+              {(c.verdict || "").startsWith("★") && <span className="text-[10px]">★</span>}
             </button>
           );
         })}
@@ -252,23 +285,31 @@ export default function SwipeCardDeck({
                   bnImbPct={market.bnImbPct}
                   hlImbPct={market.hlImbPct}
                   ltImbPct={market.ltImbPct}
-                  hasBinance={market.symbol !== "HYPE"}
+                  hasBinance={market.category === "crypto" && market.symbol !== "HYPE"}
                 />
 
-                {/* Mode 2: Book details OR Entry/Stop/Target */}
+                {/* Mode 2: 5-Pillar Quant Breakdown OR Entry/Stop/Target */}
                 {cardView === "book" ? (
-                  <div className="bg-ground rounded-2xl border-2 border-ink p-3 flex flex-col gap-1.5 text-xs font-extrabold">
+                  <div className="bg-ground rounded-2xl border-2 border-ink p-3 flex flex-col gap-1.5 text-[11.5px] font-extrabold">
                     <div className="flex justify-between gap-2">
-                      <span className="text-muted">Key Bid Shelf</span>
-                      <span className="text-long-ink font-mono truncate">{market.keyBidWall}</span>
+                      <span className="text-muted">5-Pillar Score · Verdict</span>
+                      <span className="font-mono text-ink">
+                        {(market.pillarScore ?? 0) >= 0 ? "+" : ""}
+                        {(market.pillarScore ?? 0).toFixed(1)} · {market.verdict || "SCAN"}
+                      </span>
                     </div>
                     <div className="flex justify-between gap-2">
-                      <span className="text-muted">Key Ask Ceiling</span>
-                      <span className="text-short-ink font-mono truncate">{market.keyAskWall}</span>
+                      <span className="text-muted">Coinbase Spot · 15m CVD</span>
+                      <span className="font-mono">
+                        {market.cbImbPct != null ? `${market.cbImbPct >= 0 ? "+" : ""}${market.cbImbPct}%` : "n/a"} ·{" "}
+                        {market.cvd15mPct != null ? `${market.cvd15mPct >= 0 ? "+" : ""}${market.cvd15mPct}%` : "n/a"}
+                      </span>
                     </div>
                     <div className="flex justify-between gap-2">
-                      <span className="text-muted">5m Taker Buy Flow</span>
-                      <span className="font-mono">{market.takerBuy5mPct.toFixed(1)}%</span>
+                      <span className="text-muted">1h RSI · 15m ATR</span>
+                      <span className="font-mono">
+                        {market.rsi1h ?? 50} · {market.atr15Pct ?? 0.8}%
+                      </span>
                     </div>
                     <div className="flex justify-between gap-2">
                       <span className="text-muted">Funding · OI</span>
@@ -278,9 +319,9 @@ export default function SwipeCardDeck({
                       </span>
                     </div>
                     <div className="flex justify-between gap-2">
-                      <span className="text-muted">Auto-Ratchet BE+</span>
-                      <span className="text-long-ink font-mono">
-                        {fmtPx(plan.beTriggerPx, market.pxDecimals)}
+                      <span className="text-muted">Key Walls (B / A)</span>
+                      <span className="font-mono truncate">
+                        {market.keyBidWall} / {market.keyAskWall}
                       </span>
                     </div>
                   </div>

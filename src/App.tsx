@@ -7,6 +7,7 @@ import {
   buildScalpPlan,
   fetchLiveWallSnapshots,
   type ComputedScalpPlan,
+  type MacroRegimeSnapshot,
   type MarketWallSnapshot,
 } from "./lib/wall-scanner";
 import {
@@ -111,8 +112,9 @@ export function App() {
   const [selectedReceiptId, setSelectedReceiptId] = useState<string | null>(null);
   const [sharedSnap, setSharedSnap] = useState<DbSnapRecord | null>(null);
 
-  // Market wall feed
+  // Market wall feed (5-Pillar Quant v5.0)
   const [markets, setMarkets] = useState<MarketWallSnapshot[]>([]);
+  const [macro, setMacro] = useState<MacroRegimeSnapshot | undefined>(undefined);
   const [mids, setMids] = useState<Record<string, number>>({});
   const [loadingWalls, setLoadingWalls] = useState<boolean>(true);
 
@@ -380,6 +382,7 @@ export function App() {
     try {
       const snap = await fetchLiveWallSnapshots();
       setMarkets(snap.markets);
+      if (snap.macro) setMacro(snap.macro);
       setMids(snap.mids);
       marketsRef.current = snap.markets;
       midsRef.current = snap.mids;
@@ -752,6 +755,11 @@ export function App() {
         await Promise.all([refreshAccountAndChains(walletAddress), refreshGlobalTables("LIVE")]);
         setTab("live");
       } else {
+        if (plan.market.hlExecutable === false) {
+          setLiveVenue("lighter");
+          toast(`${plan.market.symbol} trades at 0.00% fee on Lighter L2 — switched venue to ⚡ Lighter!`);
+          return;
+        }
         if (!walletClient) {
           setConnectModalOpen(true);
           return;
@@ -1186,6 +1194,7 @@ export function App() {
                   <div className="lg:hidden pt-1">
                     <TradingTablesView
                       mode={mode}
+                      macro={macro}
                       markets={markets}
                       selectedSymbol={selectedSymbol}
                       myOpenSnaps={openSnaps}
@@ -1317,6 +1326,7 @@ export function App() {
 
             <TradingTablesView
               mode={mode}
+              macro={macro}
               markets={markets}
               selectedSymbol={selectedSymbol}
               myOpenSnaps={openSnaps}

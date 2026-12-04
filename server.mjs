@@ -4,51 +4,6 @@ import path from "node:path";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
-
-const execFileAsync = promisify(execFile);
-
-function resolveLighterPython() {
-  for (const c of [
-    process.env.LIGHTER_PYTHON_BIN,
-    "/root/lighter-venv/bin/python3",
-    "/root/oracle-hl/lighter-venv/bin/python3",
-    "python3",
-  ]) {
-    if (c && (c === "python3" || fs.existsSync(c))) return c;
-  }
-  return "python3";
-}
-
-let lighterBooksMetaCache = null;
-let lighterBooksMetaAt = 0;
-
-async function getLighterMarketMeta(symbol) {
-  if (!lighterBooksMetaCache || Date.now() - lighterBooksMetaAt > 60_000) {
-    const r = await fetch(`${LIGHTER_REST}/api/v1/orderBooks`);
-    if (r.ok) {
-      const j = await r.json();
-      lighterBooksMetaCache = j.order_books || [];
-      lighterBooksMetaAt = Date.now();
-    }
-  }
-  const mkt = (lighterBooksMetaCache || []).find(
-    (b) => b.symbol === symbol && b.market_type === "perp" && b.status === "active"
-  );
-  if (!mkt) throw new Error(`${symbol}-PERP not active on Lighter`);
-  return mkt;
-}
-
-function validateLighterAuth(body) {
-  const accIdx = Number(body.accountIndex);
-  const keyIdx = Number(body.apiKeyIndex);
-  const pk = String(body.apiPrivateKey || "").trim().replace(/^0x/i, "");
-  if (!Number.isInteger(accIdx) || accIdx <= 0) throw new Error("Valid Lighter accountIndex required.");
-  if (!Number.isInteger(keyIdx) || keyIdx < 3 || keyIdx > 254) {
-    throw new Error("Only Trading-Only API keys (index 3–254) are allowed.");
-  }
-  if (!/^[a-fA-F0-9]{64,80}$/.test(pk)) throw new Error("Valid Lighter API private key hex required.");
-  return { accIdx, keyIdx, pk };
-}
 import {
   closeSnap,
   createSnap,
@@ -62,21 +17,43 @@ import {
   upsertSession,
 } from "./db.mjs";
 
+const execFileAsync = promisify(execFile);
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DIST_DIR = path.join(__dirname, "dist");
 const PORT = Number(process.env.PORT || 8790);
 const LIGHTER_REST = "https://mainnet.zklighter.elliot.ai";
+const HL_INFO = "https://api.hyperliquid.xyz/info";
+const KALSHI_BASE = "https://api.elections.kalshi.com/trade-api/v2";
+const GAMMA_BASE = "https://gamma-api.polymarket.com";
 
-const WATCH_COINS = [
-  { symbol: "BTC", marketId: 1, bnSym: "BTCUSDT", pxDec: 1 },
-  { symbol: "ETH", marketId: 0, bnSym: "ETHUSDT", pxDec: 2 },
-  { symbol: "SOL", marketId: 2, bnSym: "SOLUSDT", pxDec: 2 },
-  { symbol: "HYPE", marketId: 24, bnSym: null, pxDec: 2 },
-  { symbol: "ZEC", marketId: 90, bnSym: "ZECUSDT", pxDec: 2 },
-  { symbol: "SUI", marketId: 16, bnSym: "SUIUSDT", pxDec: 4 },
-  { symbol: "AAVE", marketId: 27, bnSym: "AAVEUSDT", pxDec: 2 },
-  { symbol: "AVAX", marketId: 9, bnSym: "AVAXUSDT", pxDec: 2 },
+// 18-Asset Multi-Class Universe: 10 Crypto + 2 Metals (Gold/Silver) + 6 Hot US Stocks (Nvidia, Tesla, etc.)
+const WATCH_ASSETS = [
+  // 🔥 Crypto Majors (Lighter 0% Fee + Hyperliquid L1 + Binance + Bybit + Coinbase Spot)
+  { symbol: "BTC", category: "crypto", marketId: 1, hlCoin: "BTC", hlDex: null, bnSym: "BTCUSDT", cbSym: "BTC-USD", pxDec: 1, minSlPct: 0.0065 },
+  { symbol: "ETH", category: "crypto", marketId: 0, hlCoin: "ETH", hlDex: null, bnSym: "ETHUSDT", cbSym: "ETH-USD", pxDec: 2, minSlPct: 0.0075 },
+  { symbol: "SOL", category: "crypto", marketId: 2, hlCoin: "SOL", hlDex: null, bnSym: "SOLUSDT", cbSym: "SOL-USD", pxDec: 2, minSlPct: 0.0085 },
+  { symbol: "HYPE", category: "crypto", marketId: 24, hlCoin: "HYPE", hlDex: null, bnSym: null, cbSym: "HYPE-USD", pxDec: 2, minSlPct: 0.0095 },
+  { symbol: "ZEC", category: "crypto", marketId: 90, hlCoin: "ZEC", hlDex: null, bnSym: "ZECUSDT", cbSym: "ZEC-USD", pxDec: 2, minSlPct: 0.010 },
+  { symbol: "XRP", category: "crypto", marketId: 7, hlCoin: "XRP", hlDex: null, bnSym: "XRPUSDT", cbSym: "XRP-USD", pxDec: 4, minSlPct: 0.0085 },
+  { symbol: "SUI", category: "crypto", marketId: 16, hlCoin: "SUI", hlDex: null, bnSym: "SUIUSDT", cbSym: "SUI-USD", pxDec: 4, minSlPct: 0.0095 },
+  { symbol: "AAVE", category: "crypto", marketId: 27, hlCoin: "AAVE", hlDex: null, bnSym: "AAVEUSDT", cbSym: "AAVE-USD", pxDec: 2, minSlPct: 0.009 },
+  { symbol: "AVAX", category: "crypto", marketId: 9, hlCoin: "AVAX", hlDex: null, bnSym: "AVAXUSDT", cbSym: "AVAX-USD", pxDec: 2, minSlPct: 0.009 },
+  { symbol: "DOGE", category: "crypto", marketId: 3, hlCoin: "DOGE", hlDex: null, bnSym: "DOGEUSDT", cbSym: "DOGE-USD", pxDec: 5, minSlPct: 0.0095 },
+
+  // 🥇 Metals & Macro (Lighter 0% Fee + Hyperliquid HIP-3 xyz Candles & Books)
+  { symbol: "XAU", category: "metals", marketId: 92, hlCoin: "xyz:GOLD", hlDex: "xyz", bnSym: null, cbSym: null, pxDec: 2, minSlPct: 0.0045 },
+  { symbol: "XAG", category: "metals", marketId: 93, hlCoin: "xyz:SILVER", hlDex: "xyz", bnSym: null, cbSym: null, pxDec: 3, minSlPct: 0.0065 },
+
+  // 📈 Hot US Stocks (Lighter 0% Fee + Hyperliquid HIP-3 xyz Candles & Books)
+  { symbol: "NVDA", category: "stocks", marketId: 110, hlCoin: "xyz:NVDA", hlDex: "xyz", bnSym: null, cbSym: null, pxDec: 2, minSlPct: 0.0065 },
+  { symbol: "TSLA", category: "stocks", marketId: 112, hlCoin: "xyz:TSLA", hlDex: "xyz", bnSym: null, cbSym: null, pxDec: 2, minSlPct: 0.008 },
+  { symbol: "PLTR", category: "stocks", marketId: 111, hlCoin: "xyz:PLTR", hlDex: "xyz", bnSym: null, cbSym: null, pxDec: 2, minSlPct: 0.0085 },
+  { symbol: "COIN", category: "stocks", marketId: 109, hlCoin: "xyz:COIN", hlDex: "xyz", bnSym: null, cbSym: null, pxDec: 2, minSlPct: 0.0085 },
+  { symbol: "MSTR", category: "stocks", marketId: 122, hlCoin: "xyz:MSTR", hlDex: "xyz", bnSym: null, cbSym: null, pxDec: 2, minSlPct: 0.0095 },
+  { symbol: "AAPL", category: "stocks", marketId: 113, hlCoin: "xyz:AAPL", hlDex: "xyz", bnSym: null, cbSym: null, pxDec: 2, minSlPct: 0.0055 },
 ];
+
+const ASSET_BY_SYMBOL = new Map(WATCH_ASSETS.map((a) => [a.symbol, a]));
 
 const INTERVAL_MS = {
   "1m": 60_000,
@@ -97,6 +74,70 @@ const MIME = {
 };
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+function resolveLighterPython() {
+  for (const c of [
+    process.env.LIGHTER_PYTHON_BIN,
+    "/root/lighter-venv/bin/python3",
+    "/root/oracle-hl/lighter-venv/bin/python3",
+    "python3",
+  ]) {
+    if (c && (c === "python3" || fs.existsSync(c))) return c;
+  }
+  return "python3";
+}
+
+async function getJson(url, opts = {}, timeoutMs = 7000) {
+  const ctrl = new AbortController();
+  const t = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    const r = await fetch(url, {
+      ...opts,
+      headers: { "User-Agent": "SnapPerp-5Pillar/5.0", Accept: "application/json", ...(opts.headers || {}) },
+      signal: ctrl.signal,
+    });
+    if (!r.ok) return null;
+    return await r.json();
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(t);
+  }
+}
+
+async function hlPost(body) {
+  return getJson(HL_INFO, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+}
+
+function calcRsi(closes, period = 14) {
+  if (!closes || closes.length < period + 1) return 50;
+  let g = 0;
+  let l = 0;
+  for (let i = closes.length - period; i < closes.length; i++) {
+    const d = closes[i] - closes[i - 1];
+    if (d > 0) g += d;
+    else l -= d;
+  }
+  if (l === 0) return 100;
+  const rs = g / period / (l / period);
+  return Number((100 - 100 / (1 + rs)).toFixed(1));
+}
+
+function calcAtr(candles, fallbackPx, fallbackPct = 0.008) {
+  if (!Array.isArray(candles) || candles.length < 15) return fallbackPx * fallbackPct;
+  let sum = 0;
+  for (let i = candles.length - 14; i < candles.length; i++) {
+    const h = Number(candles[i].h);
+    const l = Number(candles[i].l);
+    const pc = Number(candles[i - 1].c);
+    sum += Math.max(h - l, Math.abs(h - pc), Math.abs(l - pc));
+  }
+  return sum / 14;
+}
 
 function readJson(req) {
   return new Promise((resolve, reject) => {
@@ -121,46 +162,115 @@ function sendJson(res, status, data) {
   res.end(JSON.stringify(data));
 }
 
-let lighterCache = { updatedAt: "", bySymbol: {} };
-let lighterCacheAt = 0;
+// ─── PILLARS 1 & 2 CACHE: Macro Fear/Greed + Kalshi CFTC + Polymarket CLOB (60s TTL) ───
+let macroCache = null;
+let macroCacheAt = 0;
 
-async function fetchLighterBooks() {
-  if (Date.now() - lighterCacheAt < 8_000 && Object.keys(lighterCache.bySymbol).length >= 5) {
-    return lighterCache;
-  }
-  const bySymbol = { ...lighterCache.bySymbol };
-  for (const { symbol, marketId } of WATCH_COINS) {
+async function fetchMacroPillars() {
+  if (macroCache && Date.now() - macroCacheAt < 60_000) return macroCache;
+
+  const [fgRes, kBtc, pmGamma] = await Promise.all([
+    getJson("https://api.alternative.me/fng/?limit=1", {}, 5000),
+    getJson(`${KALSHI_BASE}/markets?series_ticker=KXBTCD&status=open&limit=15`, {}, 5000),
+    getJson(`${GAMMA_BASE}/markets?active=true&closed=false&limit=30&order=volume24hr&ascending=false`, {}, 5000),
+  ]);
+
+  const fg = fgRes?.data?.[0];
+  const fearGreed = fg
+    ? { value: Number(fg.value), label: String(fg.value_classification || "Neutral") }
+    : { value: 50, label: "Neutral" };
+
+  const kalshiTop = (kBtc?.markets || [])
+    .map((m) => {
+      const bid = Number(m.yes_bid_dollars ?? (m.yes_bid ? m.yes_bid / 100 : 0)) || 0;
+      const ask = Number(m.yes_ask_dollars ?? (m.yes_ask ? m.yes_ask / 100 : 0)) || 0;
+      const mid = bid > 0 && ask > 0 ? (bid + ask) / 2 : Number(m.last_price_dollars || ask || bid || 0);
+      const vol = Number(m.volume_24h_fp ?? m.volume_24h ?? 0) || 0;
+      return { label: m.subtitle || m.title, prob: +(mid * 100).toFixed(1), vol };
+    })
+    .filter((x) => x.prob > 1 && x.prob < 99)
+    .sort((a, b) => b.vol - a.vol)[0] || null;
+
+  const macroRe = /(bitcoin|btc|fed|interest rate|fomc|ethereum|gold|nvidia|recession)/i;
+  const pmTopRow = (Array.isArray(pmGamma) ? pmGamma : []).find((m) => macroRe.test(m.question || ""));
+  let polymarketTop = null;
+  if (pmTopRow) {
     try {
-      const res = await fetch(`${LIGHTER_REST}/api/v1/orderBookOrders?market_id=${marketId}&limit=40`);
-      if (res.ok) {
-        const ob = await res.json();
-        const bidUsd = (ob.bids || []).reduce(
-          (s, o) => s + Number(o.price || 0) * Number(o.remaining_base_amount || 0),
-          0
-        );
-        const askUsd = (ob.asks || []).reduce(
-          (s, o) => s + Number(o.price || 0) * Number(o.remaining_base_amount || 0),
-          0
-        );
-        const imbPct = bidUsd + askUsd > 0 ? ((bidUsd - askUsd) / (bidUsd + askUsd)) * 100 : 0;
-        bySymbol[symbol] = { marketId, bidUsd, askUsd, imbPct: Number(imbPct.toFixed(1)) };
-      }
+      const prices = JSON.parse(pmTopRow.outcomePrices || "[]");
+      polymarketTop = {
+        question: String(pmTopRow.question || "").slice(0, 65),
+        yesProb: +(Number(prices[0] || 0) * 100).toFixed(1),
+      };
     } catch {
-      // keep previous value on transient error
+      // ignore
     }
-    await sleep(75);
   }
-  lighterCache = { updatedAt: new Date().toISOString(), bySymbol };
-  lighterCacheAt = Date.now();
-  return lighterCache;
+
+  const istNow = new Date(Date.now() + 5.5 * 3600_000);
+  const istHr = istNow.getUTCHours();
+  const inUsShield = istHr >= 16 && istHr < 23;
+
+  macroCache = {
+    fearGreed,
+    sessionRegime: inUsShield ? "US SHIELD" : "GOLDEN WINDOW",
+    kalshiTop,
+    polymarketTop,
+    updatedAt: new Date().toISOString(),
+  };
+  macroCacheAt = Date.now();
+  return macroCache;
 }
 
+// ─── LIGHTER L2 ORDERBOOKS CACHE (Staggered across all 18 assets to prevent rate-limiting) ───
+let lighterCache = { updatedAt: "", bySymbol: {} };
+let lighterCacheAt = 0;
+let lighterInFlight = null;
+
+async function fetchLighterBooks() {
+  if (Date.now() - lighterCacheAt < 14_000 && Object.keys(lighterCache.bySymbol).length >= 12) {
+    return lighterCache;
+  }
+  if (lighterInFlight) return lighterInFlight;
+
+  lighterInFlight = (async () => {
+    const bySymbol = { ...lighterCache.bySymbol };
+    for (const { symbol, marketId, category } of WATCH_ASSETS) {
+      try {
+        const ob = await getJson(`${LIGHTER_REST}/api/v1/orderBookOrders?market_id=${marketId}&limit=40`, {}, 4500);
+        if (ob?.bids?.length && ob?.asks?.length) {
+          const mid = (Number(ob.bids[0].price) + Number(ob.asks[0].price)) / 2;
+          const band = category === "crypto" ? 0.035 : 0.015;
+          const bidUsd = ob.bids
+            .filter((o) => Number(o.price) >= mid * (1 - band))
+            .reduce((s, o) => s + Number(o.price || 0) * Number(o.remaining_base_amount || 0), 0);
+          const askUsd = ob.asks
+            .filter((o) => Number(o.price) <= mid * (1 + band))
+            .reduce((s, o) => s + Number(o.price || 0) * Number(o.remaining_base_amount || 0), 0);
+          const imbPct = bidUsd + askUsd > 0 ? ((bidUsd - askUsd) / (bidUsd + askUsd)) * 100 : 0;
+          bySymbol[symbol] = { marketId, mid, bidUsd, askUsd, imbPct: Number(imbPct.toFixed(1)) };
+        }
+      } catch {
+        // keep cached value
+      }
+      await sleep(55);
+    }
+    lighterCache = { updatedAt: new Date().toISOString(), bySymbol };
+    lighterCacheAt = Date.now();
+    return lighterCache;
+  })().finally(() => {
+    lighterInFlight = null;
+  });
+
+  return lighterInFlight;
+}
+
+// ─── CANDLE SNAPSHOT CACHE (Supports BOTH Native HL Crypto AND xyz:* Metals/Stocks!) ───
 const candleCache = new Map();
 
 async function fetchCandles(coin, interval) {
-  const cleanCoin = WATCH_COINS.some((c) => c.symbol === coin) ? coin : "BTC";
+  const asset = ASSET_BY_SYMBOL.get(coin) || ASSET_BY_SYMBOL.get("BTC");
   const cleanInt = INTERVAL_MS[interval] ? interval : "5m";
-  const key = `${cleanCoin}:${cleanInt}`;
+  const key = `${asset.symbol}:${cleanInt}`;
   const cached = candleCache.get(key);
   if (cached && Date.now() - cached.at < 8_000) return cached.data;
 
@@ -168,15 +278,10 @@ async function fetchCandles(coin, interval) {
   const endTime = Date.now();
   const startTime = endTime - INTERVAL_MS[cleanInt] * (bars + 6);
 
-  const hlRes = await fetch("https://api.hyperliquid.xyz/info", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      type: "candleSnapshot",
-      req: { coin: cleanCoin, interval: cleanInt, startTime, endTime },
-    }),
+  const raw = await hlPost({
+    type: "candleSnapshot",
+    req: { coin: asset.hlCoin, interval: cleanInt, startTime, endTime },
   });
-  const raw = hlRes.ok ? await hlRes.json() : [];
   const candles = (Array.isArray(raw) ? raw : []).slice(-bars).map((c) => ({
     t: Number(c.t || c.T || 0),
     o: Number(c.o),
@@ -186,164 +291,337 @@ async function fetchCandles(coin, interval) {
     v: Number(c.v || 0),
   }));
 
-  const data = { coin: cleanCoin, interval: cleanInt, updatedAt: new Date().toISOString(), candles };
+  const data = { coin: asset.symbol, interval: cleanInt, updatedAt: new Date().toISOString(), candles };
   candleCache.set(key, { at: Date.now(), data });
   return data;
 }
 
+// ─── PILLAR 4: Real-Time 15m Aggressive Taker CVD (Cached 12s) ───
+const cvdCache = new Map();
+async function fetchBinance15mCvd(bnSym) {
+  if (!bnSym) return null;
+  const c = cvdCache.get(bnSym);
+  if (c && Date.now() - c.at < 12_000) return c.val;
+  const rows = await getJson(
+    `https://fapi.binance.com/fapi/v1/aggTrades?symbol=${bnSym}&startTime=${Date.now() - 15 * 60_000}&limit=500`,
+    {},
+    4500
+  );
+  if (!Array.isArray(rows) || !rows.length) return c?.val || null;
+  let buy = 0;
+  let sell = 0;
+  for (const r of rows) {
+    const usd = Number(r.p) * Number(r.q);
+    if (!r.m) buy += usd;
+    else sell += usd;
+  }
+  const tot = buy + sell;
+  const val = {
+    buyUsd: Math.round(buy),
+    sellUsd: Math.round(sell),
+    cvdUsd: Math.round(buy - sell),
+    cvdPct: tot > 0 ? Number((((buy - sell) / tot) * 100).toFixed(1)) : 0,
+  };
+  cvdCache.set(bnSym, { at: Date.now(), val });
+  return val;
+}
+
+// ─── PILLAR 5: 15m ATR + 1h RSI Structure Cache (Cached 45s per asset) ───
+const structCache = new Map();
+async function fetchAssetStructure(asset, markPx) {
+  const c = structCache.get(asset.symbol);
+  if (c && Date.now() - c.at < 45_000) return c.val;
+  const now = Date.now();
+  const [c1h, c15m] = await Promise.all([
+    hlPost({ type: "candleSnapshot", req: { coin: asset.hlCoin, interval: "1h", startTime: now - 30 * 3600_000, endTime: now } }),
+    hlPost({ type: "candleSnapshot", req: { coin: asset.hlCoin, interval: "15m", startTime: now - 8 * 3600_000, endTime: now } }),
+  ]);
+  const rsi1h = calcRsi((Array.isArray(c1h) ? c1h : []).map((x) => Number(x.c)));
+  const rsi15m = calcRsi((Array.isArray(c15m) ? c15m : []).map((x) => Number(x.c)));
+  const atr15 = calcAtr(c15m, markPx, asset.minSlPct);
+  const atr15Pct = markPx > 0 ? Number(((atr15 / markPx) * 100).toFixed(3)) : asset.minSlPct * 100;
+  const val = { rsi1h, rsi15m, atr15, atr15Pct };
+  structCache.set(asset.symbol, { at: Date.now(), val });
+  return val;
+}
+
+let lighterBooksMetaCache = null;
+let lighterBooksMetaAt = 0;
+
+async function getLighterMarketMeta(symbol) {
+  if (!lighterBooksMetaCache || Date.now() - lighterBooksMetaAt > 60_000) {
+    const j = await getJson(`${LIGHTER_REST}/api/v1/orderBooks`);
+    if (j?.order_books) {
+      lighterBooksMetaCache = j.order_books;
+      lighterBooksMetaAt = Date.now();
+    }
+  }
+  const mkt = (lighterBooksMetaCache || []).find(
+    (b) => b.symbol === symbol && b.market_type === "perp" && b.status === "active"
+  );
+  if (!mkt) throw new Error(`${symbol}-PERP not active on Lighter`);
+  return mkt;
+}
+
+function validateLighterAuth(body) {
+  const accIdx = Number(body.accountIndex);
+  const keyIdx = Number(body.apiKeyIndex);
+  const pk = String(body.apiPrivateKey || "").trim().replace(/^0x/i, "");
+  if (!Number.isInteger(accIdx) || accIdx <= 0) throw new Error("Valid Lighter accountIndex required.");
+  if (!Number.isInteger(keyIdx) || keyIdx < 3 || keyIdx > 254) {
+    throw new Error("Only Trading-Only API keys (index 3–254) are allowed.");
+  }
+  if (!/^[a-fA-F0-9]{64,80}$/.test(pk)) throw new Error("Valid Lighter API private key hex required.");
+  return { accIdx, keyIdx, pk };
+}
+
+// ─── UNIFIED 5-PILLAR INSTITUTIONAL ENGINE (/api/walls) ───
 let wallsCache = null;
 let wallsCacheAt = 0;
+let wallsInFlight = null;
 
 async function fetchUnifiedWalls() {
-  if (wallsCache && Date.now() - wallsCacheAt < 5_000) return wallsCache;
+  if (wallsCache && Date.now() - wallsCacheAt < 8_000) return wallsCache;
+  if (wallsInFlight) return wallsInFlight;
 
-  const [hlMetaRes, ltData] = await Promise.all([
-    fetch("https://api.hyperliquid.xyz/info", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ type: "metaAndAssetCtxs" }),
-    })
-      .then((r) => (r.ok ? r.json() : null))
-      .catch(() => null),
-    fetchLighterBooks(),
-  ]);
+  wallsInFlight = (async () => {
+    const [hlNativeMeta, hlXyzMeta, ltData, macro] = await Promise.all([
+      hlPost({ type: "metaAndAssetCtxs" }),
+      hlPost({ type: "metaAndAssetCtxs", dex: "xyz" }),
+      fetchLighterBooks(),
+      fetchMacroPillars(),
+    ]);
 
-  const universe = hlMetaRes?.[0]?.universe || [];
-  const ctxs = hlMetaRes?.[1] || [];
-  const hlInfoByCoin = new Map();
-  const mids = {};
+    const hlInfoByCoin = new Map();
+    const mids = {};
 
-  universe.forEach((u, idx) => {
-    const c = ctxs[idx];
-    if (!c) return;
-    const mid = Number(c.midPx || 0);
-    const prev = Number(c.prevDayPx || mid || 1);
-    if (mid > 0) mids[u.name] = mid;
-    hlInfoByCoin.set(u.name, {
-      idx,
-      szDecimals: Number(u.szDecimals ?? 2),
-      maxLeverage: Number(u.maxLeverage ?? 10),
-      midPx: mid,
-      chg24hPct: prev > 0 ? ((mid - prev) / prev) * 100 : 0,
-      fundingAnnPct: Number(c.funding || 0) * 8760 * 100,
-      oiUsdM: (Number(c.openInterest || 0) * mid) / 1e6,
+    const ingestMeta = (metaRes, isXyz) => {
+      const universe = metaRes?.[0]?.universe || [];
+      const ctxs = metaRes?.[1] || [];
+      universe.forEach((u, idx) => {
+        const c = ctxs[idx];
+        if (!c) return;
+        const mid = Number(c.midPx || c.markPx || 0);
+        const prev = Number(c.prevDayPx || mid || 1);
+        if (mid > 0) mids[u.name] = mid;
+        hlInfoByCoin.set(u.name, {
+          idx: isXyz ? -1 : idx,
+          szDecimals: Number(u.szDecimals ?? 2),
+          maxLeverage: Number(u.maxLeverage ?? 10),
+          midPx: mid,
+          chg24hPct: prev > 0 ? ((mid - prev) / prev) * 100 : 0,
+          fundingAnnPct: Number(c.funding || 0) * 8760 * 100,
+          oiUsdM: (Number(c.openInterest || 0) * mid) / 1e6,
+        });
+      });
+    };
+
+    ingestMeta(hlNativeMeta, false);
+    ingestMeta(hlXyzMeta, true);
+
+    // Map canonical SnapPerp symbol -> midPx so frontend mids["XAU"], mids["NVDA"] work seamlessly!
+    for (const asset of WATCH_ASSETS) {
+      const info = hlInfoByCoin.get(asset.hlCoin);
+      const ltMid = ltData.bySymbol[asset.symbol]?.mid;
+      const px = info?.midPx || ltMid || 0;
+      if (px > 0) mids[asset.symbol] = px;
+    }
+
+    const btcMeta = hlInfoByCoin.get("BTC");
+    const btcCrash = (btcMeta?.chg24hPct ?? 0) <= -2.5;
+
+    const rows = await Promise.all(
+      WATCH_ASSETS.map(async (item) => {
+        const hlMeta = hlInfoByCoin.get(item.hlCoin);
+        const ltEntry = ltData.bySymbol[item.symbol];
+        const livePx = hlMeta?.midPx || ltEntry?.mid || 0;
+        if (livePx <= 0) return null;
+
+        const [hlBook, bnDepth, bybOb, cbOb, cvd15m, struct] = await Promise.all([
+          hlPost({ type: "l2Book", coin: item.hlCoin }),
+          item.bnSym ? getJson(`https://fapi.binance.com/fapi/v1/depth?symbol=${item.bnSym}&limit=100`, {}, 4500) : null,
+          item.bnSym
+            ? getJson(`https://api.bybit.com/v5/market/orderbook?category=linear&symbol=${item.bnSym}&limit=50`, {}, 4500)
+            : null,
+          item.cbSym ? getJson(`https://api.exchange.coinbase.com/products/${item.cbSym}/book?level=2`, {}, 4500) : null,
+          fetchBinance15mCvd(item.bnSym),
+          fetchAssetStructure(item, livePx),
+        ]);
+
+        const band = item.category === "crypto" ? 0.035 : 0.015;
+        const lo = livePx * (1 - band);
+        const hi = livePx * (1 + band);
+        const imbOf = (bids, asks) => {
+          const b = bids.filter(([p]) => p >= lo && p <= livePx).reduce((s, [p, sz]) => s + p * sz, 0);
+          const a = asks.filter(([p]) => p <= hi && p >= livePx).reduce((s, [p, sz]) => s + p * sz, 0);
+          return b + a > 0 ? { b, a, imb: Number((((b - a) / (b + a)) * 100).toFixed(1)) } : null;
+        };
+
+        const hlV = hlBook?.levels
+          ? imbOf(
+              hlBook.levels[0].map((x) => [+x.px, +x.sz]),
+              hlBook.levels[1].map((x) => [+x.px, +x.sz])
+            )
+          : null;
+        const bnV = bnDepth?.bids && bnDepth?.asks
+          ? imbOf(
+              bnDepth.bids.map(([p, s]) => [+p, +s]),
+              bnDepth.asks.map(([p, s]) => [+p, +s])
+            )
+          : null;
+        const bybV = bybOb?.result?.b && bybOb?.result?.a
+          ? imbOf(
+              bybOb.result.b.map(([p, s]) => [+p, +s]),
+              bybOb.result.a.map(([p, s]) => [+p, +s])
+            )
+          : null;
+        const cbV = cbOb?.bids && cbOb?.asks
+          ? imbOf(
+              cbOb.bids.map(([p, s]) => [+p, +s]),
+              cbOb.asks.map(([p, s]) => [+p, +s])
+            )
+          : null;
+        const ltV = ltEntry ? { b: ltEntry.bidUsd, a: ltEntry.askUsd, imb: ltEntry.imbPct } : null;
+
+        let totB = 0;
+        let totA = 0;
+        let activeVenues = 0;
+        for (const v of [hlV, ltV, bnV, bybV, cbV]) {
+          if (!v) continue;
+          activeVenues++;
+          totB += v.b;
+          totA += v.a;
+        }
+        const netBookImb = totB + totA > 0 ? Number((((totB - totA) / (totB + totA)) * 100).toFixed(1)) : 0;
+
+        const hlImbPct = hlV?.imb ?? 0;
+        const bnImbPct = bnV?.imb ?? 0;
+        const ltImbPct = ltV?.imb ?? 0;
+        const bybImbPct = bybV?.imb ?? null;
+        const cbImbPct = cbV?.imb ?? null;
+
+        // Key bid / ask wall callouts
+        let keyBidWall = `Book $${Math.round(totB / 1000)}k`;
+        let keyAskWall = `Book $${Math.round(totA / 1000)}k`;
+        if (bnDepth?.bids?.length && bnDepth?.asks?.length) {
+          let maxB = { px: 0, usd: 0 };
+          let maxA = { px: 0, usd: 0 };
+          for (const [ps, ss] of bnDepth.bids) {
+            const p = +ps;
+            const v = p * +ss;
+            if (p >= livePx * 0.992 && v > maxB.usd) maxB = { px: p, usd: v };
+          }
+          for (const [ps, ss] of bnDepth.asks) {
+            const p = +ps;
+            const v = p * +ss;
+            if (p <= livePx * 1.008 && v > maxA.usd) maxA = { px: p, usd: v };
+          }
+          if (maxB.usd > 0) keyBidWall = `$${Math.round(maxB.usd / 1000)}k @ $${maxB.px.toFixed(item.pxDec)}`;
+          if (maxA.usd > 0) keyAskWall = `$${Math.round(maxA.usd / 1000)}k @ $${maxA.px.toFixed(item.pxDec)}`;
+        } else if (ltV) {
+          keyBidWall = `LT $${Math.round(ltV.b / 1000)}k`;
+          keyAskWall = `LT $${Math.round(ltV.a / 1000)}k`;
+        }
+
+        const fundingAnnPct = Number((hlMeta?.fundingAnnPct ?? 0).toFixed(1));
+        const chg24hPct = Number((hlMeta?.chg24hPct ?? 0).toFixed(2));
+        const cvd15mPct = cvd15m ? cvd15m.cvdPct : null;
+        const takerBuy5mPct = cvd15m ? Number(((cvd15m.cvdPct + 100) / 2).toFixed(1)) : 50;
+
+        // ─── EXACT 5-PILLAR INSTITUTIONAL COMPOSITE SCORE (-100 to +100) ───
+        // Ported directly from ORACLE-HL scripts/five-pillar-desk.js!
+        let score = 0;
+        score += Math.max(-32, Math.min(32, netBookImb * 1.25));                  // Pillar 3: Multi-venue orderbook walls
+        if (cbImbPct !== null) score += Math.max(-22, Math.min(22, cbImbPct * 0.45)); // Pillar 3: Coinbase US Spot divergence
+        if (cvd15mPct !== null) score += Math.max(-22, Math.min(22, cvd15mPct * 0.65)); // Pillar 4: Real-time 15m Taker CVD
+        if (struct.rsi1h <= 30) score += 14;                                       // Pillar 5: Oversold structure
+        else if (struct.rsi1h >= 68) score -= 14;                                  // Pillar 5: Overbought structure
+        if (fundingAnnPct <= -10) score += 12;                                     // Pillar 5: Negative funding short squeeze
+        else if (fundingAnnPct >= 18 && netBookImb < 0) score -= 12;               // Pillar 5: Crowded longs flush
+        const pillarScore = Number(Math.max(-100, Math.min(100, score)).toFixed(1));
+
+        const side = pillarScore >= 0 ? "LONG" : "SHORT";
+        const absScore = Math.abs(pillarScore);
+
+        // Institutional Anti-Trap Regime Blockers (exact from five-pillar-desk.js)
+        let verdict = "WAIT";
+        let blocked = false;
+        if (item.category === "crypto" && side === "LONG" && item.symbol !== "BTC" && btcCrash && absScore < 50) {
+          verdict = "BLOCK: BTC Crash";
+          blocked = true;
+        } else if (side === "SHORT" && fundingAnnPct <= -10) {
+          verdict = "BLOCK: Squeeze Risk";
+          blocked = true;
+        } else if (absScore >= 34) {
+          verdict = `★ A+ ${side}`;
+        } else if (absScore >= 18) {
+          verdict = `WATCH ${side}`;
+        }
+
+        const confidence = Math.min(97, Math.max(45, Math.round(48 + absScore * 0.55 - (blocked ? 18 : 0))));
+        const vibeTag = blocked
+          ? verdict
+          : absScore >= 34
+            ? `5P A+ ${pillarScore >= 0 ? "+" : ""}${Math.round(pillarScore)}`
+            : side === "LONG"
+              ? `Bid Wall ${netBookImb >= 0 ? "+" : ""}${Math.round(netBookImb)}%`
+              : `Ask Wall ${Math.round(netBookImb)}%`;
+
+        return {
+          symbol: item.symbol,
+          category: item.category,
+          hlCoin: item.hlCoin,
+          hlExecutable: item.hlDex === null,
+          lighterMarketId: item.marketId,
+          hlAssetIndex: hlMeta?.idx ?? -1,
+          szDecimals: hlMeta?.szDecimals ?? 2,
+          maxLeverage: hlMeta?.maxLeverage ?? 10,
+          pxDecimals: item.pxDec,
+          minSlPct: item.minSlPct,
+          livePx,
+          chg24hPct,
+          fundingAnnPct,
+          oiUsdM: Number((hlMeta?.oiUsdM ?? 0).toFixed(1)),
+          bnImbPct,
+          hlImbPct,
+          ltImbPct,
+          bybImbPct,
+          cbImbPct,
+          cvd15mPct,
+          cvd15mUsd: cvd15m?.cvdUsd ?? null,
+          rsi1h: struct.rsi1h,
+          rsi15m: struct.rsi15m,
+          atr15: Number(struct.atr15.toPrecision(5)),
+          atr15Pct: struct.atr15Pct,
+          activeVenues,
+          compositeWallPct: netBookImb,
+          pillarScore,
+          verdict,
+          blocked,
+          takerBuy5mPct,
+          keyBidWall,
+          keyAskWall,
+          side,
+          vibeTag,
+          confidence,
+        };
+      })
+    );
+
+    // Rank cleanly: Non-blocked A+ 5-Pillar setups FIRST, then WATCH, then blocked/chop last!
+    const markets = rows.filter(Boolean).sort((a, b) => {
+      if (a.blocked !== b.blocked) return a.blocked ? 1 : -1;
+      return Math.abs(b.pillarScore) - Math.abs(a.pillarScore);
     });
+
+    wallsCache = { updatedAt: new Date().toISOString(), engine: "5-Pillar Quant v5.0", macro, markets, mids };
+    wallsCacheAt = Date.now();
+    return wallsCache;
+  })().finally(() => {
+    wallsInFlight = null;
   });
 
-  const rows = await Promise.all(
-    WATCH_COINS.map(async (item) => {
-      const hlMeta = hlInfoByCoin.get(item.symbol);
-      if (!hlMeta || hlMeta.midPx <= 0) return null;
-
-      const [hlBook, bnDepth, bnKl] = await Promise.all([
-        fetch("https://api.hyperliquid.xyz/info", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ type: "l2Book", coin: item.symbol }),
-        })
-          .then((r) => (r.ok ? r.json() : null))
-          .catch(() => null),
-        item.bnSym
-          ? fetch(`https://fapi.binance.com/fapi/v1/depth?symbol=${item.bnSym}&limit=100`)
-              .then((r) => (r.ok ? r.json() : null))
-              .catch(() => null)
-          : Promise.resolve(null),
-        item.bnSym
-          ? fetch(`https://fapi.binance.com/fapi/v1/klines?symbol=${item.bnSym}&interval=1m&limit=6`)
-              .then((r) => (r.ok ? r.json() : null))
-              .catch(() => null)
-          : Promise.resolve(null),
-      ]);
-
-      const hlBids = (hlBook?.levels?.[0] || []).slice(0, 20).reduce((s, o) => s + Number(o.px) * Number(o.sz), 0);
-      const hlAsks = (hlBook?.levels?.[1] || []).slice(0, 20).reduce((s, o) => s + Number(o.px) * Number(o.sz), 0);
-      const hlImbPct = hlBids + hlAsks > 0 ? ((hlBids - hlAsks) / (hlBids + hlAsks)) * 100 : 0;
-
-      let bnImbPct = 0;
-      let keyBidWall = `HL $${Math.round(hlBids / 1000)}k`;
-      let keyAskWall = `HL $${Math.round(hlAsks / 1000)}k`;
-      if (bnDepth?.bids?.length && bnDepth?.asks?.length) {
-        const mid = (Number(bnDepth.bids[0][0]) + Number(bnDepth.asks[0][0])) / 2;
-        let b05 = 0;
-        let a05 = 0;
-        let maxB = { px: 0, usd: 0 };
-        let maxA = { px: 0, usd: 0 };
-        for (const [ps, ss] of bnDepth.bids) {
-          const p = Number(ps);
-          const v = p * Number(ss);
-          if (p >= mid * 0.995) b05 += v;
-          if (p >= mid * 0.992 && v > maxB.usd) maxB = { px: p, usd: v };
-        }
-        for (const [ps, ss] of bnDepth.asks) {
-          const p = Number(ps);
-          const v = p * Number(ss);
-          if (p <= mid * 1.005) a05 += v;
-          if (p <= mid * 1.008 && v > maxA.usd) maxA = { px: p, usd: v };
-        }
-        bnImbPct = b05 + a05 > 0 ? ((b05 - a05) / (b05 + a05)) * 100 : 0;
-        if (maxB.usd > 0) keyBidWall = `$${Math.round(maxB.usd / 1000)}k @ $${maxB.px.toFixed(item.pxDec)}`;
-        if (maxA.usd > 0) keyAskWall = `$${Math.round(maxA.usd / 1000)}k @ $${maxA.px.toFixed(item.pxDec)}`;
-      }
-
-      let takerBuy5mPct = 50;
-      if (Array.isArray(bnKl) && bnKl.length >= 2) {
-        const slice = bnKl.slice(-5);
-        const totV = slice.reduce((s, k) => s + Number(k[5] || 0), 0);
-        const tbV = slice.reduce((s, k) => s + Number(k[9] || 0), 0);
-        if (totV > 0) takerBuy5mPct = (tbV / totV) * 100;
-      }
-
-      const ltEntry = ltData.bySymbol[item.symbol];
-      const ltImbPct = ltEntry?.imbPct ?? 0;
-      const compositeWallPct = item.bnSym
-        ? ltEntry
-          ? bnImbPct * 0.5 + hlImbPct * 0.3 + ltImbPct * 0.2
-          : bnImbPct * 0.62 + hlImbPct * 0.38
-        : ltEntry
-          ? hlImbPct * 0.65 + ltImbPct * 0.35
-          : hlImbPct;
-
-      const side = compositeWallPct >= 0 ? "LONG" : "SHORT";
-      const absComp = Math.abs(compositeWallPct);
-      const flowAligned = (side === "LONG" && takerBuy5mPct >= 52) || (side === "SHORT" && takerBuy5mPct <= 48);
-      const confidence = Math.min(96, Math.round(52 + absComp * 0.55 + (flowAligned ? 10 : -4)));
-      const vibeTag =
-        side === "LONG"
-          ? absComp >= 25
-            ? `Bid Wall +${Math.round(compositeWallPct)}%`
-            : `Bid Shelf +${Math.round(compositeWallPct)}%`
-          : absComp >= 25
-            ? `Ask Ceiling ${Math.round(compositeWallPct)}%`
-            : `Ask Lean ${Math.round(compositeWallPct)}%`;
-
-      return {
-        symbol: item.symbol,
-        hlAssetIndex: hlMeta.idx,
-        szDecimals: hlMeta.szDecimals,
-        maxLeverage: hlMeta.maxLeverage,
-        pxDecimals: item.pxDec,
-        livePx: hlMeta.midPx,
-        chg24hPct: Number(hlMeta.chg24hPct.toFixed(2)),
-        fundingAnnPct: Number(hlMeta.fundingAnnPct.toFixed(1)),
-        oiUsdM: Number(hlMeta.oiUsdM.toFixed(1)),
-        bnImbPct: Number(bnImbPct.toFixed(1)),
-        hlImbPct: Number(hlImbPct.toFixed(1)),
-        ltImbPct: Number(ltImbPct.toFixed(1)),
-        compositeWallPct: Number(compositeWallPct.toFixed(1)),
-        takerBuy5mPct: Number(takerBuy5mPct.toFixed(1)),
-        keyBidWall,
-        keyAskWall,
-        side,
-        vibeTag,
-        confidence,
-      };
-    })
-  );
-
-  const markets = rows.filter(Boolean).sort((a, b) => Math.abs(b.compositeWallPct) - Math.abs(a.compositeWallPct));
-  wallsCache = { updatedAt: new Date().toISOString(), markets, mids };
-  wallsCacheAt = Date.now();
-  return wallsCache;
+  return wallsInFlight;
 }
 
 const server = http.createServer(async (req, res) => {
@@ -360,7 +638,14 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (url.pathname === "/api/health") {
-      return sendJson(res, 200, { ok: true, service: "snapperp", db: "sqlite-wal", ts: Date.now() });
+      return sendJson(res, 200, {
+        ok: true,
+        service: "snapperp",
+        engine: "5-Pillar Quant v5.0",
+        assets: WATCH_ASSETS.length,
+        db: "sqlite-wal",
+        ts: Date.now(),
+      });
     }
 
     if (url.pathname === "/api/walls") {
@@ -380,24 +665,21 @@ const server = http.createServer(async (req, res) => {
     // ─── SQLite User Management & Product Engine APIs ───
     if (url.pathname === "/api/auth/session" && req.method === "POST") {
       const body = await readJson(req);
-      const data = upsertSession({
-        walletAddress: body.walletAddress,
-        guestId: body.guestId,
-        referredBy: body.referredBy,
-      });
-      return sendJson(res, 200, data);
+      return sendJson(
+        res,
+        200,
+        upsertSession({ walletAddress: body.walletAddress, guestId: body.guestId, referredBy: body.referredBy })
+      );
     }
 
     if (url.pathname === "/api/user/profile" && req.method === "PATCH") {
       const body = await readJson(req);
-      const data = updateUserProfile(String(body.userId || ""), { handle: body.handle });
-      return sendJson(res, 200, data);
+      return sendJson(res, 200, updateUserProfile(String(body.userId || ""), { handle: body.handle }));
     }
 
     if (url.pathname === "/api/user/reset-paper" && req.method === "POST") {
       const body = await readJson(req);
-      const data = resetUserPaper(String(body.userId || ""));
-      return sendJson(res, 200, data);
+      return sendJson(res, 200, resetUserPaper(String(body.userId || "")));
     }
 
     if (url.pathname === "/api/user") {
@@ -409,8 +691,7 @@ const server = http.createServer(async (req, res) => {
 
     if (url.pathname === "/api/snaps" && req.method === "POST") {
       const body = await readJson(req);
-      const data = createSnap(String(body.userId || ""), body);
-      return sendJson(res, 200, data);
+      return sendJson(res, 200, createSnap(String(body.userId || ""), body));
     }
 
     if (url.pathname === "/api/snaps/recent") {
@@ -422,9 +703,7 @@ const server = http.createServer(async (req, res) => {
     if (url.pathname.startsWith("/api/snaps/") && req.method === "PATCH") {
       const snapId = decodeURIComponent(url.pathname.slice("/api/snaps/".length));
       const body = await readJson(req);
-      if (body.action === "lock_be") {
-        return sendJson(res, 200, lockSnapBe(snapId, body.slPx));
-      }
+      if (body.action === "lock_be") return sendJson(res, 200, lockSnapBe(snapId, body.slPx));
       if (body.action === "close") {
         return sendJson(
           res,
@@ -455,8 +734,7 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, getLeaderboard(limit, mode));
     }
 
-    // ─── Stateless Non-Custodial Lighter 0.00%-Fee Execution Relay ───
-    // User passes their OWN trading-only API key (index 3..254, cannot withdraw) over TLS; NEVER stored or logged!
+    // ─── Stateless Non-Custodial Lighter 0.00%-Fee Execution Relay (Supports Crypto + XAU + Stocks!) ───
     if (url.pathname === "/api/lighter/execute" && req.method === "POST") {
       const body = await readJson(req);
       const { accIdx, keyIdx, pk } = validateLighterAuth(body);
@@ -709,11 +987,7 @@ asyncio.run(main())
       if (!/^0x[a-fA-F0-9]{40}$/.test(addr)) {
         return sendJson(res, 400, { error: "Valid 0x address required" });
       }
-      const r = await fetch(`${LIGHTER_REST}/api/v1/account?by=l1_address&value=${addr}`);
-      if (!r.ok) {
-        return sendJson(res, 200, { found: false, accountIndex: null, collateral: 0, available: 0, positions: [] });
-      }
-      const j = await r.json();
+      const j = await getJson(`${LIGHTER_REST}/api/v1/account?by=l1_address&value=${addr}`);
       const acc = j?.accounts?.[0];
       if (!acc) {
         return sendJson(res, 200, { found: false, accountIndex: null, collateral: 0, available: 0, positions: [] });
@@ -767,9 +1041,7 @@ asyncio.run(main())
           tradeType: "EXACT_INPUT",
         };
       } else {
-        const ltAccRes = await fetch(`${LIGHTER_REST}/api/v1/account?by=l1_address&value=${user}`).then((r) =>
-          r.ok ? r.json() : null
-        );
+        const ltAccRes = await getJson(`${LIGHTER_REST}/api/v1/account?by=l1_address&value=${user}`);
         const accIdx = ltAccRes?.accounts?.[0]?.index;
         if (accIdx == null) {
           return sendJson(res, 400, {
@@ -816,5 +1088,5 @@ asyncio.run(main())
 });
 
 server.listen(PORT, "0.0.0.0", () => {
-  console.log(`[SnapPerp] Live on http://0.0.0.0:${PORT} (SQLite WAL + Candles + 3-DEX Engine)`);
+  console.log(`[SnapPerp] Live on http://0.0.0.0:${PORT} (5-Pillar Quant v5.0 · 18 Assets · SQLite WAL)`);
 });

@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Share2, Trophy, Activity, Layers, ArrowUpRight, RefreshCw, CheckCircle2 } from "lucide-react";
-import type { MarketWallSnapshot } from "../lib/wall-scanner";
+import type { AssetCategory, MacroRegimeSnapshot, MarketWallSnapshot } from "../lib/wall-scanner";
 import type { DbSnapRecord, LeaderboardResponse } from "../lib/api";
 import type { LiveHlFill } from "../lib/hyperliquid";
 import { Flame, fmtPx, fmtPnl, shortAddr } from "./Bits";
@@ -21,6 +21,7 @@ function timeAgo(ts: number): string {
 
 export default function TradingTablesView({
   mode,
+  macro,
   markets,
   selectedSymbol,
   myOpenSnaps,
@@ -35,6 +36,7 @@ export default function TradingTablesView({
   compact = false,
 }: {
   mode: "PAPER" | "LIVE";
+  macro?: MacroRegimeSnapshot;
   markets: MarketWallSnapshot[];
   selectedSymbol: string;
   myOpenSnaps: DbSnapRecord[];
@@ -50,6 +52,10 @@ export default function TradingTablesView({
 }) {
   const [subTab, setSubTab] = useState<TableTab>("scanner");
   const [snapFilter, setSnapFilter] = useState<"ALL" | "OPEN" | "WINS">("ALL");
+  const [catFilter, setCatFilter] = useState<"all" | AssetCategory>("all");
+
+  const visibleMarkets =
+    catFilter === "all" ? markets : markets.filter((m) => m.category === catFilter);
 
   // Strict dataset isolation: Practice Mode ONLY sees PAPER snaps; Real Mode ONLY sees LIVE snaps!
   const allMySnaps = [...myOpenSnaps, ...myClosedSnaps].filter((s) => s.mode === mode);
@@ -122,25 +128,61 @@ export default function TradingTablesView({
         </button>
       </div>
 
-      {/* TAB 1: LIVE 3-DEX SCANNER MATRIX TABLE */}
+      {/* TAB 1: LIVE 5-PILLAR QUANT MATRIX TABLE (CRYPTO + GOLD + STOCKS) */}
       {subTab === "scanner" && (
         <div className="bg-white rounded-[22px] sticker overflow-hidden">
-          <div className="overflow-x-auto">
+          {/* 5-Pillar Macro + Category Filter Header */}
+          <div className="px-3 py-2 bg-ground border-b-2 border-ink flex items-center justify-between gap-2 flex-wrap text-[11px] font-extrabold">
+            <div className="flex gap-1">
+              {(
+                [
+                  { id: "all", label: `All (${markets.length})` },
+                  { id: "crypto", label: "Crypto" },
+                  { id: "metals", label: "Gold/Silver" },
+                  { id: "stocks", label: "US Stocks" },
+                ] as const
+              ).map((c) => (
+                <button
+                  key={c.id}
+                  onClick={() => setCatFilter(c.id)}
+                  className={`px-2 py-0.5 rounded-full border border-ink text-[10.5px] ${
+                    catFilter === c.id ? "bg-lemon text-ink" : "bg-white text-muted"
+                  }`}
+                >
+                  {c.label}
+                </button>
+              ))}
+            </div>
+            {macro && (
+              <div className="flex items-center gap-1.5 text-[10.5px] font-mono">
+                <span className="px-2 py-0.5 rounded-full bg-white border border-ink/30">
+                  F&amp;G {macro.fearGreed.value} ({macro.fearGreed.label})
+                </span>
+                <span className="px-2 py-0.5 rounded-full bg-aqua border border-ink text-ink font-sans font-black">
+                  {macro.sessionRegime}
+                </span>
+              </div>
+            )}
+          </div>
+
+          <div className="overflow-x-auto max-h-[360px]">
             <table className="w-full text-left border-collapse text-xs">
               <thead>
-                <tr className="bg-lilac border-b-2 border-ink text-[10.5px] uppercase tracking-wider text-ink">
-                  <th className="py-2.5 px-3 font-black">Perp</th>
-                  <th className="py-2.5 px-2 font-black">Price / 24h</th>
-                  <th className="py-2.5 px-2 font-black">3-DEX Wall</th>
-                  <th className="py-2.5 px-2 font-black hidden sm:table-cell">BN / HL / LT</th>
-                  <th className="py-2.5 px-2 font-black">Signal</th>
-                  <th className="py-2.5 px-3 font-black text-right">Action</th>
+                <tr className="bg-lilac border-b-2 border-ink text-[10.5px] uppercase tracking-wider text-ink sticky top-0 z-10">
+                  <th className="py-2 px-3 font-black">Asset</th>
+                  <th className="py-2 px-2 font-black">Price / 24h</th>
+                  <th className="py-2 px-2 font-black">5P Score</th>
+                  <th className="py-2 px-2 font-black hidden sm:table-cell">5V Wall / RSI</th>
+                  <th className="py-2 px-2 font-black">Verdict</th>
+                  <th className="py-2 px-3 font-black text-right">Action</th>
                 </tr>
               </thead>
               <tbody>
-                {markets.map((m) => {
+                {visibleMarkets.map((m) => {
                   const selected = m.symbol === selectedSymbol;
                   const isLong = m.side === "LONG";
+                  const sc = m.pillarScore ?? m.compositeWallPct;
+                  const isAPlus = (m.verdict || "").startsWith("★");
                   return (
                     <tr
                       key={m.symbol}
@@ -149,44 +191,57 @@ export default function TradingTablesView({
                         selected ? "bg-aqua/35" : "hover:bg-ground/70"
                       }`}
                     >
-                      <td className="py-2.5 px-3 font-display font-bold text-sm">
+                      <td className="py-2 px-3 font-display font-bold text-sm">
                         <div className="flex items-center gap-1.5">
                           <span
                             className={`w-2 h-2 rounded-full border border-ink ${
-                              isLong ? "bg-long" : "bg-short"
+                              m.blocked ? "bg-lemon" : isLong ? "bg-long" : "bg-short"
                             }`}
                           />
-                          {m.symbol}
+                          <span>{m.symbol}</span>
+                          {m.category !== "crypto" && (
+                            <span className="text-[9px] font-black px-1.5 py-0.5 rounded bg-ground border border-ink/25 uppercase">
+                              {m.category === "metals" ? "RWA" : "STK"}
+                            </span>
+                          )}
                         </div>
                       </td>
-                      <td className="py-2.5 px-2 font-mono">
+                      <td className="py-2 px-2 font-mono">
                         <div className="font-bold">{fmtPx(m.livePx, m.pxDecimals)}</div>
                         <div className={`text-[10.5px] font-extrabold ${m.chg24hPct >= 0 ? "text-long-ink" : "text-short-ink"}`}>
                           {m.chg24hPct >= 0 ? "+" : ""}
                           {m.chg24hPct.toFixed(1)}%
                         </div>
                       </td>
-                      <td className="py-2.5 px-2">
+                      <td className="py-2 px-2">
                         <span
                           className={`inline-block font-mono font-bold text-[11px] px-2 py-0.5 rounded-full border border-ink ${
-                            isLong ? "bg-long-tint text-long-ink" : "bg-short-tint text-short-ink"
+                            m.blocked
+                              ? "bg-lemon text-ink"
+                              : isLong
+                                ? "bg-long-tint text-long-ink"
+                                : "bg-short-tint text-short-ink"
                           }`}
                         >
-                          {m.compositeWallPct >= 0 ? "+" : ""}
-                          {m.compositeWallPct.toFixed(0)}%
+                          {sc >= 0 ? "+" : ""}
+                          {sc.toFixed(0)}
                         </span>
                       </td>
-                      <td className="py-2.5 px-2 font-mono text-[10.5px] text-muted hidden sm:table-cell">
-                        {m.symbol === "HYPE" ? "—" : `${m.bnImbPct >= 0 ? "+" : ""}${Math.round(m.bnImbPct)}`} /{" "}
-                        {m.hlImbPct >= 0 ? "+" : ""}
-                        {Math.round(m.hlImbPct)} / {m.ltImbPct >= 0 ? "+" : ""}
-                        {Math.round(m.ltImbPct)}
+                      <td className="py-2 px-2 font-mono text-[10.5px] text-muted hidden sm:table-cell">
+                        {m.compositeWallPct >= 0 ? "+" : ""}
+                        {Math.round(m.compositeWallPct)}% · RSI {m.rsi1h ?? 50}
                       </td>
-                      <td className="py-2.5 px-2">
-                        <div className="font-extrabold text-[11px]">{m.side}</div>
-                        <div className="text-[10px] text-muted font-bold">{m.confidence}% conf</div>
+                      <td className="py-2 px-2">
+                        <div
+                          className={`font-extrabold text-[11px] ${
+                            isAPlus ? "text-long-ink" : m.blocked ? "text-short-ink" : "text-ink"
+                          }`}
+                        >
+                          {m.verdict || m.side}
+                        </div>
+                        <div className="text-[10px] text-muted font-bold">ATR {m.atr15Pct ?? 0.8}%</div>
                       </td>
-                      <td className="py-2.5 px-3 text-right">
+                      <td className="py-2 px-3 text-right">
                         <button
                           type="button"
                           onClick={(e) => {

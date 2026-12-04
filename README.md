@@ -6,13 +6,17 @@
 ![Stack](https://img.shields.io/badge/React%2018-TypeScript%20%7C%20Tailwind%20%7C%20Motion%20%7C%20viem-16122b)
 ![DEX](https://img.shields.io/badge/Hyperliquid%20L1%20%2B%20Lighter%20L2-Non--Custodial-3ddc97)
 
-## What's Inside (`v4.0.0`)
+## What's Inside (`v5.0.0`)
+- **Scientific 5-Pillar Quant Engine (18 Multi-Class Assets):** Runs our institutional 5-Pillar quant stack across **10 Crypto Majors** (`BTC, ETH, SOL, HYPE, ZEC, XRP, SUI, AAVE, AVAX, DOGE`), **2 Metals** (`XAU` Gold, `XAG` Silver), and **6 US Stocks** (`NVDA, TSLA, PLTR, COIN, MSTR, AAPL`):
+  1. **Pillar 1 — Macro & Session Regime:** Live Fear & Greed Index + Golden Window vs US Shield session detector.
+  2. **Pillar 2 — Dual Prediction Markets:** Kalshi CFTC v2 BTC brackets + Polymarket live probability consensus.
+  3. **Pillar 3 — 5-Venue Mega-Walls:** Binance + Hyperliquid + Lighter + Bybit + Coinbase US Spot orderbook wall confluence.
+  4. **Pillar 4 — Real-Time 15m Aggressive Taker CVD:** Live Binance Futures `aggTrades` market buy vs market sell imbalance + RWA orderbooks.
+  5. **Pillar 5 — Funding Crowding + 1h RSI + 15m ATR Structural Sizing & Blockers:** Mathematical volatility-scaled stops (`1.15× ATR15`), `2.25R` asymmetric targets, and anti-trap regime blockers (`BTC Crash Knife` & `Neg Funding Squeeze`).
 - **Privy 1-Tap Smartphone Login (`@privy-io/react-auth`):** Instant mobile login via **Email OTP, Google, Telegram, or Wallet** with automatic non-custodial embedded wallets — PLUS EIP-6963 browser wallet auto-discovery & WalletConnect v2 QR!
-- **Lighter L2 0.00%-Fee Execution + Hyperliquid L1:** Trade directly on **Lighter L2 with 0.00% maker & 0.00% taker fees** (via your own browser-local trading-only API key index `3–254`, atomic native OCO SL/TP, 1-tap BE+ ratchet, and 1-tap close) OR on **Hyperliquid L1 Unified Account**!
-- **100% Isolated Practice Arena vs Real Money Desk:** Two completely distinct visual themes (Lilac/Lemon Practice Arena vs Mint-Emerald/Obsidian Real Money Desk) and completely separate datasets (`Practice` snaps/stats/receipts/leaderboard NEVER mix with `Real Money` snaps/stats/receipts/leaderboard!).
-- **Official TradingView Lightweight Charts v5 (`CandleChart`):** Powered directly by real Hyperliquid L1 candles (`150` bars, `1m / 5m / 15m / 1h`) with **2-second live candle ticking**, real TradingView `TP / SL / Entry` price lines, touch zoom/pan, and a 1-tap `TV Pro` full-indicator switch!
-- **Exact On-Chain Hyperliquid Fill Accounting:** Parses actual L1 IOC `avgPx`/`totalSz` on entry, auto-cancels leftover reduce-only SL/TP triggers on manual close, reconciles exchange-triggered SL/TP fills via `userFillsByTime`, displays sub-cent precision (`+$0.031` gross + exact L1 fees + net PnL), and includes a verified **`HL Fills`** table tab!
-- **SQLite WAL User Management & Product Engine (`db.mjs`):** Mode-isolated user stats (`paperStats` vs `liveStats`), editable handles, seamless guest-to-wallet merge, referral tracking, and shareable public snap receipt permalinks (`https://snapperp.tech/?snap=SP-...`).
+- **Lighter L2 0.00%-Fee Execution + Hyperliquid L1:** Trade Crypto, Gold (`XAU`), Silver (`XAG`), and US Stocks (`NVDA`, `TSLA`, `PLTR`, `COIN`, `MSTR`, `AAPL`) at **0.00% maker & 0.00% taker fees** on Lighter L2 OR Crypto on **Hyperliquid L1 Unified Account**!
+- **100% Isolated Practice Arena vs Real Money Desk:** Distinct Lilac Practice Arena vs Mint-Emerald Real Money Desk with completely separate SQLite datasets (`paperStats` vs `liveStats`, mode-isolated snaps, receipts, and leaderboards).
+- **Official TradingView Lightweight Charts v5 (`CandleChart`):** Live 150-bar Hyperliquid + HIP-3 `xyz:*` candles (`1m/5m/15m/1h`), 2-second live ticking, real TradingView `TP/SL/Entry` price lines, and 1-tap `TV Pro` toggle!
 - **Live 3-DEX Order-Book Tug-of-War:** Server-side `/api/walls` aggregates real-time bid/ask walls and 5m taker flow across **Binance Futures**, **Hyperliquid L2**, and **Lighter L2** across 8 liquid perps (`BTC`, `ETH`, `SOL`, `HYPE`, `ZEC`, `SUI`, `AAVE`, `AVAX`).
 - **Ted's Guarding Room (`Live`):** Live ticking PnL with a **3-Rung Profit Ratchet Ladder** (`Cut risk` → `Lock BE+` → `Trail profit`) and 1-tap `Lock BE+` / `Close Now` on both Practice and real Hyperliquid L1 positions.
 - **Viral Win Receipt Studio (`Wins`):** Dark-ink showcase with `3×` retina PNG export (`html-to-image`), native share, and 1-tap posting to **X**, **Telegram**, and **Farcaster** with personal referral links (`/?ref=CODE`).
