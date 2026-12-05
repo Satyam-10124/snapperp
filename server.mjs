@@ -406,21 +406,73 @@ function calcEma(closes, period) {
 
 // ─── PILLAR 5: Multi-Timeframe 5m + 15m + 1h Structure Cache (Cached 60s per asset) ───
 const structCache = new Map();
+function find4hSupportResistance(arr4h, markPx) {
+  const highs = [];
+  const lows = [];
+  for (let i = 2; i < arr4h.length - 2; i++) {
+    const h = Number(arr4h[i].h);
+    const l = Number(arr4h[i].l);
+    if (
+      h >= Number(arr4h[i - 1].h) &&
+      h >= Number(arr4h[i - 2].h) &&
+      h >= Number(arr4h[i + 1].h) &&
+      h >= Number(arr4h[i + 2].h)
+    ) {
+      highs.push(h);
+    }
+    if (
+      l <= Number(arr4h[i - 1].l) &&
+      l <= Number(arr4h[i - 2].l) &&
+      l <= Number(arr4h[i + 1].l) &&
+      l <= Number(arr4h[i + 2].l)
+    ) {
+      lows.push(l);
+    }
+  }
+  const last18 = arr4h.slice(-18);
+  const last42 = arr4h.slice(-42);
+  const hi72 = last18.length ? Math.max(...last18.map((c) => Number(c.h))) : markPx * 1.04;
+  const lo72 = last18.length ? Math.min(...last18.map((c) => Number(c.l))) : markPx * 0.96;
+  const hi7d = last42.length ? Math.max(...last42.map((c) => Number(c.h))) : hi72;
+  const lo7d = last42.length ? Math.min(...last42.map((c) => Number(c.l))) : lo72;
+  const supBelow = lows.filter((x) => x < markPx * 0.995).sort((a, b) => b - a);
+  const resAbove = highs.filter((x) => x > markPx * 1.005).sort((a, b) => a - b);
+  const support4h = supBelow[0] || lo72;
+  const resistance4h = resAbove[0] || hi72;
+  const pos7dPct = hi7d > lo7d ? Math.max(0, Math.min(100, ((markPx - lo7d) / (hi7d - lo7d)) * 100)) : 50;
+  return {
+    support4h,
+    resistance4h,
+    pos7dPct: Number(pos7dPct.toFixed(1)),
+    distSupportPct: markPx > 0 ? Number((((markPx - support4h) / markPx) * 100).toFixed(2)) : 3,
+    distResistancePct: markPx > 0 ? Number((((resistance4h - markPx) / markPx) * 100).toFixed(2)) : 3,
+  };
+}
+
 async function fetchAssetStructure(asset, markPx) {
   const c = structCache.get(asset.symbol);
   if (c && Date.now() - c.at < 60_000) return c.val;
   const now = Date.now();
-  const [c1h, c15m, c5m] = await Promise.all([
+  const [c4h, c1h, c15m, c5m] = await Promise.all([
+    hlPost({ type: "candleSnapshot", req: { coin: asset.hlCoin, interval: "4h", startTime: now - 12 * 86_400_000, endTime: now } }),
     hlPost({ type: "candleSnapshot", req: { coin: asset.hlCoin, interval: "1h", startTime: now - 30 * 3600_000, endTime: now } }),
     hlPost({ type: "candleSnapshot", req: { coin: asset.hlCoin, interval: "15m", startTime: now - 8 * 3600_000, endTime: now } }),
     hlPost({ type: "candleSnapshot", req: { coin: asset.hlCoin, interval: "5m", startTime: now - 2.5 * 3600_000, endTime: now } }),
   ]);
+  const arr4h = Array.isArray(c4h) ? c4h : [];
   const arr1h = Array.isArray(c1h) ? c1h : [];
   const arr15 = Array.isArray(c15m) ? c15m : [];
   const arr5 = Array.isArray(c5m) ? c5m : [];
+  const closes4h = arr4h.map((x) => Number(x.c)).filter((n) => n > 0);
   const closes1h = arr1h.map((x) => Number(x.c)).filter((n) => n > 0);
   const closes15 = arr15.map((x) => Number(x.c)).filter((n) => n > 0);
   const closes5 = arr5.map((x) => Number(x.c)).filter((n) => n > 0);
+
+  const rsi4h = closes4h.length >= 15 ? calcRsi(closes4h) : 50;
+  const ema4h20 = closes4h.length >= 5 ? calcEma(closes4h, 20) : markPx;
+  const atr4h = calcAtr(arr4h, markPx, Math.max(0.018, asset.minSlPct * 2.5));
+  const atr4hPct = markPx > 0 ? Number(((atr4h / markPx) * 100).toFixed(2)) : 2.5;
+  const sr4h = find4hSupportResistance(arr4h, markPx);
 
   const rsi1h = calcRsi(closes1h);
   const rsi15m = calcRsi(closes15);
@@ -466,6 +518,14 @@ async function fetchAssetStructure(asset, markPx) {
   const chg24hFromCandles = ref24 > 0 && markPx > 0 ? ((markPx - ref24) / ref24) * 100 : 0;
 
   const val = {
+    rsi4h,
+    ema4h20: Number(ema4h20.toPrecision(5)),
+    atr4hPct,
+    support4h: Number(sr4h.support4h.toPrecision(5)),
+    resistance4h: Number(sr4h.resistance4h.toPrecision(5)),
+    pos7dPct: sr4h.pos7dPct,
+    distSupportPct: sr4h.distSupportPct,
+    distResistancePct: sr4h.distResistancePct,
     rsi1h,
     rsi15m,
     atr15,
@@ -1000,7 +1060,19 @@ async function computeUnifiedWalls() {
           if (struct.rsi1h <= 28 && buyerTurned && !struct.waterfallDown) score += 12;
           else if (struct.rsi1h >= 70 && sellerTurned) score -= 12;
 
-          if (fundingAnnPct <= -12 && buyerTurned) score += 10;
+          // ─── QUANT v6.3.0 4H STRUCTURAL S/R & EXHAUSTION FILTER (Learned from Dec 5-6 Audit) ───
+          // 1. Deep 4H oversold mean-reversion boost (prevents shorting bottoms & catches 4H bounces)
+          if (struct.rsi4h <= 32 && struct.pos7dPct <= 26 && buyerTurned && !struct.waterfallDown) score += 14;
+          else if (struct.rsi4h >= 68 && struct.pos7dPct >= 78 && sellerTurned) score -= 14;
+
+          // 2. Structural S/R location edge: reward entries near 4H S1/R1, penalize buying into brick walls
+          if (struct.distSupportPct <= 3.0 && buyerTurned) score += 8;
+          if (struct.distResistancePct <= 3.0 && sellerTurned) score -= 8;
+          if (score > 0 && struct.distResistancePct < 1.2) score -= 14; // buying directly into 4H resistance
+          if (score < 0 && struct.distSupportPct < 1.2) score += 14; // shorting directly into 4H support
+
+          if (fundingAnnPct <= -25 && buyerTurned) score += 14;
+          else if (fundingAnnPct <= -12 && buyerTurned) score += 10;
           else if (fundingAnnPct >= 18 && netBookImb < 0) score -= 10;
 
           // Cross-venue dislocation check (Lighter mid vs HL mid)
@@ -1024,15 +1096,33 @@ async function computeUnifiedWalls() {
             (side === "LONG" && struct.trend1h !== "DOWN") ||
             (side === "SHORT" && struct.trend1h !== "UP");
 
+          // Exhaustion veto: never short into bottom 22% of 7d range / oversold crash (unless right at 4H R1)
+          const shortExhausted =
+            side === "SHORT" &&
+            struct.distResistancePct > 2.2 &&
+            (struct.pos7dPct <= 22 || (struct.rsi4h <= 33 && chg24hPct <= -8.0));
+          const longStretched =
+            side === "LONG" &&
+            struct.distSupportPct > 2.5 &&
+            struct.pos7dPct >= 86 &&
+            struct.rsi4h >= 68 &&
+            chg24hPct >= 10.0;
+
           if (side === "LONG" && struct.waterfallDown && !(cvd15mPct !== null && cvd15mPct >= 15)) {
             verdict = "BLOCK: Falling Knife";
+            blocked = true;
+          } else if (shortExhausted) {
+            verdict = "BLOCK: Oversold Exhaustion";
+            blocked = true;
+          } else if (longStretched) {
+            verdict = "BLOCK: Overbought Stretch";
             blocked = true;
           } else if (
             item.category === "crypto" &&
             side === "LONG" &&
             item.symbol !== "BTC" &&
             effectiveBtcCrash &&
-            !(struct.trend15m === "UP" || (absScore >= 52 && buyerTurned))
+            !(struct.trend15m === "UP" || (absScore >= 52 && buyerTurned) || (struct.rsi4h <= 34 && struct.pos7dPct <= 25 && buyerTurned))
           ) {
             verdict = "BLOCK: BTC Crash";
             blocked = true;
@@ -1065,11 +1155,11 @@ async function computeUnifiedWalls() {
           if (blocked) {
             thesis = `Paused by risk shield (${verdict.replace("BLOCK: ", "")}). Wait for structure to clear or swipe next.`;
           } else if (isAPlus && timeframeTag === "15m") {
-            thesis = `${side === "LONG" ? "Buyers" : "Sellers"} control ${activeVenues}-venue books (${netBookImb >= 0 ? "+" : ""}${Math.round(netBookImb)}%), 1h/15m ${struct.trend1h}/${struct.trend15m}, vol ${struct.volSurge}x.`;
+            thesis = `${side === "LONG" ? "Buyers" : "Sellers"} control ${activeVenues}-venue books (${netBookImb >= 0 ? "+" : ""}${Math.round(netBookImb)}%), 4H S/R $${struct.support4h}/$${struct.resistance4h}, 4H RSI ${struct.rsi4h}.`;
           } else if (isAPlus && timeframeTag === "5m") {
             thesis = `Fast 5m momentum aligns with ${side === "LONG" ? "bid" : "ask"} liquidity (${netBookImb >= 0 ? "+" : ""}${Math.round(netBookImb)}%) for a quick scalp.`;
           } else {
-            thesis = `Developing ${side.toLowerCase()} book skew (${netBookImb >= 0 ? "+" : ""}${Math.round(netBookImb)}%) · 1h RSI ${struct.rsi1h} · ATR ${struct.atr15Pct}%.`;
+            thesis = `Developing ${side.toLowerCase()} book skew (${netBookImb >= 0 ? "+" : ""}${Math.round(netBookImb)}%) · 4H RSI ${struct.rsi4h} · 7d pos ${struct.pos7dPct}%.`;
           }
 
           return {
@@ -1105,6 +1195,14 @@ async function computeUnifiedWalls() {
             cbImbPct,
             cvd15mPct,
             cvd15mUsd: cvd15m?.cvdUsd ?? null,
+            rsi4h: struct.rsi4h,
+            ema4h20: struct.ema4h20,
+            atr4hPct: struct.atr4hPct,
+            support4h: struct.support4h,
+            resistance4h: struct.resistance4h,
+            pos7dPct: struct.pos7dPct,
+            distSupportPct: struct.distSupportPct,
+            distResistancePct: struct.distResistancePct,
             rsi1h: struct.rsi1h,
             rsi15m: struct.rsi15m,
             atr15: Number(struct.atr15.toPrecision(5)),
@@ -1133,7 +1231,7 @@ async function computeUnifiedWalls() {
       return Math.abs(b.pillarScore) - Math.abs(a.pillarScore);
     });
 
-    wallsCache = { updatedAt: new Date().toISOString(), engine: "5-Pillar Quant v6.1", macro, markets, mids };
+    wallsCache = { updatedAt: new Date().toISOString(), engine: "5-Pillar Quant v6.3.0", macro, markets, mids };
     wallsCacheAt = Date.now();
     return wallsCache;
   })().finally(() => {
@@ -1596,7 +1694,7 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, {
         ok: true,
         service: "snapperp",
-        engine: "5-Pillar Quant v6.2.9",
+        engine: "5-Pillar Quant v6.3.0",
         lighterWorker: lighterWorkerState.ready ? "warm" : "cold",
         assets: WATCH_ASSETS.length,
         variants: WATCH_ASSETS.length * 8,

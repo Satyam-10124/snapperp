@@ -37,6 +37,14 @@ export interface MarketWallSnapshot {
   cbImbPct?: number | null;
   cvd15mPct?: number | null;
   cvd15mUsd?: number | null;
+  rsi4h?: number;
+  ema4h20?: number;
+  atr4hPct?: number;
+  support4h?: number;
+  resistance4h?: number;
+  pos7dPct?: number;
+  distSupportPct?: number;
+  distResistancePct?: number;
   rsi1h?: number;
   rsi15m?: number;
   atr15?: number;
@@ -102,9 +110,10 @@ export function formatHlPrice(px: number, pxDecimals: number): string {
 export function computeAssetSlPct(market: MarketWallSnapshot): number {
   const minSl =
     market.minSlPct ||
-    (market.category === "metals" ? 0.0048 : market.category === "stocks" ? 0.0068 : 0.0078);
-  const atrPct = market.atr15 && market.livePx > 0 ? (market.atr15 * 1.15) / market.livePx : minSl;
-  return Math.max(minSl, Math.min(0.022, atrPct));
+    (market.category === "metals" ? 0.0048 : market.category === "stocks" ? 0.0068 : 0.0095);
+  // Quant v6.3.0 (Audit Fix): 1.45× 15m ATR floor so normal intraday wicks don't hunt SL
+  const atrPct = market.atr15 && market.livePx > 0 ? (market.atr15 * 1.45) / market.livePx : minSl;
+  return Math.max(minSl, Math.min(0.032, atrPct));
 }
 
 function roundNiceUsd(v: number): number {
@@ -221,16 +230,45 @@ export function buildScalpPlan(
     leverageCap?: number;
     forceSplit?: boolean;
     sideOverride?: "LONG" | "SHORT";
+    anchorStructuralSr?: boolean;
   }
 ): ComputedScalpPlan {
   const baseSlPct = computeAssetSlPct(market);
-  const slMult = Math.max(0.45, Math.min(2.0, options?.slMult ?? 1.0));
-  const slPct = Math.max(0.0032, Math.min(0.045, baseSlPct * slMult));
-  const targetR = Math.max(1.2, Math.min(4.5, options?.targetR ?? 2.25));
-  const feeBpsRoundTrip = Math.max(0, options?.feeBpsRoundTrip ?? 0);
-  const tpPct = slPct * targetR;
+  const slMult = Math.max(0.55, Math.min(2.2, options?.slMult ?? 1.0));
   const effSide = options?.sideOverride ?? market.side;
+  const isLong = effSide === "LONG";
   const effectiveMarket = effSide === market.side ? market : { ...market, side: effSide };
+
+  // Quant v6.3.0: Structural 4H Support/Resistance SL Anchor for Hold/Swing playbooks
+  let slPct = Math.max(0.0042, Math.min(0.055, baseSlPct * slMult));
+  if (options?.anchorStructuralSr && market.livePx > 0) {
+    const pivot = isLong ? market.support4h : market.resistance4h;
+    if (pivot && pivot > 0) {
+      const structuralSlPx = isLong ? pivot * 0.994 : pivot * 1.006;
+      const distPct = Math.abs(market.livePx - structuralSlPx) / market.livePx;
+      if (distPct >= 0.012 && distPct <= 0.055) {
+        slPct = distPct;
+      }
+    }
+  }
+
+  const targetR = Math.max(1.2, Math.min(4.0, options?.targetR ?? 1.85));
+  const feeBpsRoundTrip = Math.max(0, options?.feeBpsRoundTrip ?? 0);
+  let tpPct = slPct * targetR;
+
+  // Quant v6.3.0: Snap TP just in front of real 4H overhead resistance / floor support if it still yields >= 1.35R
+  if (market.livePx > 0) {
+    const wallTarget = isLong ? market.resistance4h : market.support4h;
+    if (wallTarget && wallTarget > 0) {
+      const snappedWallPx = isLong ? wallTarget * 0.996 : wallTarget * 1.004;
+      const wallDistPct = isLong
+        ? (snappedWallPx - market.livePx) / market.livePx
+        : (market.livePx - snappedWallPx) / market.livePx;
+      if (wallDistPct >= slPct * 1.35 && wallDistPct < tpPct) {
+        tpPct = wallDistPct;
+      }
+    }
+  }
 
   const safeRisk = Math.max(0.1, Number.isFinite(riskUsd) ? riskUsd : 1);
   const rawNotional = safeRisk / slPct;
@@ -250,11 +288,11 @@ export function buildScalpPlan(
   const size = Math.max(1 / factor, Math.ceil(rawSize * factor - 1e-9) / factor);
   const notionalUsd = Number((size * market.livePx).toFixed(2));
   const entryPx = Number(formatHlPrice(market.livePx, market.pxDecimals));
-  const isLong = effSide === "LONG";
   const slPx = Number(formatHlPrice(isLong ? entryPx * (1 - slPct) : entryPx * (1 + slPct), market.pxDecimals));
   const tpPx = Number(formatHlPrice(isLong ? entryPx * (1 + tpPct) : entryPx * (1 - tpPct), market.pxDecimals));
+  // Quant v6.3.0: Wait until 1.15R (not 0.95R) before locking BE+ so winners aren't wicked out early
   const beTriggerPx = Number(
-    formatHlPrice(isLong ? entryPx * (1 + slPct * 0.95) : entryPx * (1 - slPct * 0.95), market.pxDecimals)
+    formatHlPrice(isLong ? entryPx * (1 + slPct * 1.15) : entryPx * (1 - slPct * 1.15), market.pxDecimals)
   );
   const splitLimitPx = Number(
     formatHlPrice(isLong ? entryPx * (1 - slPct * 0.45) : entryPx * (1 + slPct * 0.45), market.pxDecimals)
@@ -319,50 +357,57 @@ export function buildAssetPlaybookVariants(
     {
       id: "flagship",
       badge: "Flagship",
-      name: `5-Pillar ${market.side} (2.25R)`,
+      name: `5-Pillar ${market.side} (1.85R)`,
       horizon: "15–60m",
-      thesis: `Balanced ATR stop behind ${wallHint} · 5-Pillar score ${market.pillarScore ?? 0}.`,
-      plan: buildScalpPlan(market, riskUsd, maxNotionalCap, { targetR: 2.25, feeBpsRoundTrip }),
+      thesis: `ATR-buffered stop behind ${wallHint} with 4H S/R TP snap · Score ${market.pillarScore ?? 0}.`,
+      plan: buildScalpPlan(market, riskUsd, maxNotionalCap, { targetR: 1.85, feeBpsRoundTrip }),
     },
     {
       id: "micro",
       badge: "Micro-Scalp",
-      name: `Fast Wall Bounce (1.5R)`,
+      name: `Fast Wall Bounce (1.4R)`,
       horizon: "3–15m",
-      thesis: `Tight 0.65× ATR stop for higher win-rate quick scalps off ${wallHint}.`,
-      plan: buildScalpPlan(market, riskUsd, maxNotionalCap, { targetR: 1.5, slMult: 0.65, feeBpsRoundTrip }),
+      thesis: `Tight 0.70× ATR stop for higher win-rate quick scalps off ${wallHint}.`,
+      plan: buildScalpPlan(market, riskUsd, maxNotionalCap, { targetR: 1.4, slMult: 0.7, feeBpsRoundTrip }),
     },
     {
       id: "split",
       badge: "50/50 Split",
-      name: `Limit + Market (2.4R)`,
-      horizon: "30m–4h",
-      thesis: `50% immediate fill + 50% passive limit resting inside ${wallHint} for a better average entry.`,
+      name: `4H S/R Limit + Mkt (2.2R)`,
+      horizon: "1–12h",
+      thesis: `50% immediate fill + 50% passive pullback limit anchored to 4H S/R (${market.support4h ? `$${market.support4h}` : wallHint}).`,
       plan: buildScalpPlan(market, riskUsd, maxNotionalCap, {
-        targetR: 2.4,
-        slMult: 1.15,
+        targetR: 2.2,
+        slMult: 1.25,
         forceSplit: true,
+        anchorStructuralSr: true,
         feeBpsRoundTrip,
       }),
     },
     {
       id: "runner",
       badge: "Runner",
-      name: `Trend Expansion (3.5R)`,
-      horizon: "2–12h",
-      thesis: `Wider 1.35× structural stop targeting full trend expansion (${market.trend15m || "15m"} regime).`,
-      plan: buildScalpPlan(market, riskUsd, maxNotionalCap, { targetR: 3.5, slMult: 1.35, feeBpsRoundTrip }),
+      name: `4H Structural Hold (3.0R)`,
+      horizon: "4–48h",
+      thesis: `4H pivot-anchored stop targeting structural mean-reversion (${market.ema4h20 ? `4H EMA20 $${market.ema4h20}` : "4H trend"}).`,
+      plan: buildScalpPlan(market, riskUsd, maxNotionalCap, {
+        targetR: 3.0,
+        slMult: 1.4,
+        anchorStructuralSr: true,
+        feeBpsRoundTrip,
+      }),
     },
     {
       id: "safe2x",
       badge: "Safe 2x",
       name: `Low-Leverage Swing (2.0R)`,
-      horizon: "1–8h",
-      thesis: `Capped 2× leverage for wide breathing room during volatile candles.`,
+      horizon: "4–24h",
+      thesis: `Capped 2× leverage anchored outside 4H support/resistance for wide breathing room.`,
       plan: buildScalpPlan(market, riskUsd, maxNotionalCap, {
         targetR: 2.0,
-        slMult: 1.4,
+        slMult: 1.45,
         leverageCap: 2,
+        anchorStructuralSr: true,
         feeBpsRoundTrip,
       }),
     },
