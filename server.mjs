@@ -1001,7 +1001,12 @@ asyncio.run(main())
     if (url.pathname === "/api/lighter/commit-session" && req.method === "POST") {
       const body = await readJson(req);
       const txType = Number(body.txType || 8);
-      const l1Sig = String(body.l1Signature || "").trim();
+      let l1Sig = String(body.l1Signature || "").trim();
+      if (l1Sig.length === 132) {
+        const vHex = l1Sig.slice(130).toLowerCase();
+        if (vHex === "00") l1Sig = `${l1Sig.slice(0, 130)}1b`;
+        else if (vHex === "01") l1Sig = `${l1Sig.slice(0, 130)}1c`;
+      }
       if (!/^0x[a-fA-F0-9]{128,134}$/.test(l1Sig)) {
         return sendJson(res, 400, { ok: false, error: "Invalid L1 wallet signature." });
       }

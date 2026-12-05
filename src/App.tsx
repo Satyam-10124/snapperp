@@ -661,7 +661,8 @@ export function App() {
         walletClient,
         walletAddress,
         lighterAccount.accountIndex,
-        42
+        42,
+        walletSession?.provider ?? null
       );
       setLighterCreds(creds);
       userPickedVenueRef.current = true;

@@ -5,40 +5,116 @@ import { formatHlPrice, type ComputedScalpPlan } from "./wall-scanner";
 import type { Eip1193Provider } from "./wallet";
 
 /**
- * Ensures any mobile wallet (MetaMask Mobile, Rabby, WalletConnect, Privy embedded wallet)
- * is switched to Arbitrum One (0xa4b1) BEFORE EIP-712 HyperliquidSignTransaction actions
- * (approveAgent, approveBuilderFee, setReferrer, withdraw3) so chainId mismatch NEVER fails!
+ * Reads the connected mobile/desktop wallet's ACTUAL active chainId (hex) without forcing a
+ * chain switch! HyperliquidSignTransaction supports signing on ANY EVM chain (Ethereum 0x1,
+ * Base 0x2105, Arbitrum 0xa4b1, Polygon 0x89, Optimism 0xa) as long as signatureChainId matches
+ * the wallet's active chain — eliminating "Provided chainId 42161 must match active chainId" errors on phones!
  */
-async function ensureArbitrumChain(provider?: Eip1193Provider | null): Promise<void> {
-  if (!provider?.request) return;
+async function getActiveWalletChainHex(
+  provider?: Eip1193Provider | null,
+  walletClient?: WalletClient | null
+): Promise<`0x${string}`> {
   try {
-    const cur = (await provider.request({ method: "eth_chainId" })) as string | number;
-    const curNum = typeof cur === "string" ? parseInt(cur, 16) : Number(cur);
-    if (curNum === 42161) return;
-    await provider.request({
-      method: "wallet_switchEthereumChain",
-      params: [{ chainId: "0xa4b1" }],
-    });
-  } catch (err: any) {
-    if (err?.code === 4902) {
-      try {
-        await provider.request({
-          method: "wallet_addEthereumChain",
-          params: [
-            {
-              chainId: "0xa4b1",
-              chainName: "Arbitrum One",
-              nativeCurrency: { name: "ETH", symbol: "ETH", decimals: 18 },
-              rpcUrls: ["https://arb1.arbitrum.io/rpc"],
-              blockExplorerUrls: ["https://arbiscan.io"],
-            },
-          ],
-        });
-      } catch {
-        // non-fatal for wallets that sign typedData without chain switch
+    if (provider?.request) {
+      const cur = (await provider.request({ method: "eth_chainId" })) as string | number;
+      const curNum = typeof cur === "string" ? parseInt(cur, 16) : Number(cur);
+      if (Number.isFinite(curNum) && curNum > 0) {
+        return `0x${curNum.toString(16)}`;
       }
     }
+  } catch {
+    // fallback below
   }
+  try {
+    if (walletClient) {
+      const cid = await walletClient.getChainId();
+      if (Number.isFinite(cid) && cid > 0) return `0x${cid.toString(16)}`;
+    }
+  } catch {
+    // fallback below
+  }
+  return "0xa4b1";
+}
+
+function normalizeSigV(sig: string): `0x${string}` {
+  const clean = sig.startsWith("0x") ? sig : `0x${sig}`;
+  if (clean.length === 132) {
+    const vHex = clean.slice(130).toLowerCase();
+    if (vHex === "00") return `${clean.slice(0, 130)}1b` as `0x${string}`;
+    if (vHex === "01") return `${clean.slice(0, 130)}1c` as `0x${string}`;
+  }
+  return clean as `0x${string}`;
+}
+
+/**
+ * Builds a mobile-bulletproof Hyperliquid ExchangeClient that signs EIP-712 on the wallet's
+ * CURRENT active chain (no forced Arbitrum switch!) with direct eth_signTypedData_v4 fallback
+ * and automatic ECDSA v (00/01 -> 1b/1c) normalization for Trust/Coinbase/Ledger/WalletConnect mobile!
+ */
+async function createMobileMasterExchangeClient(
+  provider: Eip1193Provider | null,
+  walletClient: WalletClient,
+  addressOverride?: Address
+): Promise<ExchangeClient> {
+  const activeChainHex = await getActiveWalletChainHex(provider, walletClient);
+  const addr = (addressOverride || walletClient.account?.address) as Address | undefined;
+
+  const mobileWalletAdapter = {
+    address: addr,
+    account: addr ? { address: addr } : walletClient.account,
+    getAddresses: async () => (addr ? [addr] : await walletClient.getAddresses()),
+    getChainId: async () => parseInt(activeChainHex, 16),
+    signTypedData: async (params: any) => {
+      const targetAddr = (params?.account?.address || params?.account || addr) as Address;
+      const typedPayload = {
+        domain: {
+          ...params.domain,
+          chainId: Number(params.domain?.chainId ?? parseInt(activeChainHex, 16)),
+        },
+        types: {
+          EIP712Domain: [
+            ...(params.domain?.name !== undefined ? [{ name: "name", type: "string" }] : []),
+            ...(params.domain?.version !== undefined ? [{ name: "version", type: "string" }] : []),
+            ...(params.domain?.chainId !== undefined ? [{ name: "chainId", type: "uint256" }] : []),
+            ...(params.domain?.verifyingContract !== undefined
+              ? [{ name: "verifyingContract", type: "address" }]
+              : []),
+          ],
+          ...params.types,
+        },
+        primaryType: params.primaryType,
+        message: params.message,
+      };
+
+      // Primary: direct EIP-1193 eth_signTypedData_v4 (bypasses viem hardcoded Arbitrum chain check!)
+      if (provider?.request && targetAddr) {
+        try {
+          const rawSig = (await provider.request({
+            method: "eth_signTypedData_v4",
+            params: [targetAddr, JSON.stringify(typedPayload, (_k, v) => (typeof v === "bigint" ? v.toString() : v))],
+          })) as string;
+          if (rawSig && typeof rawSig === "string") return normalizeSigV(rawSig);
+        } catch (err: any) {
+          // If user explicitly rejected, bubble immediately instead of double-prompting!
+          if (err?.code === 4001 || /reject|denied|cancel/i.test(String(err?.message || ""))) {
+            throw err;
+          }
+        }
+      }
+      // Fallback: viem signTypedData
+      const sig = await walletClient.signTypedData({
+        ...params,
+        account: targetAddr,
+      });
+      return normalizeSigV(sig);
+    },
+  };
+
+  return new ExchangeClient({
+    transport,
+    wallet: mobileWalletAdapter as any,
+    signatureChainId: activeChainHex,
+  });
 }
 
 const ZERO_ADDR = "0x0000000000000000000000000000000000000000";
@@ -278,8 +354,7 @@ export async function enableOneTapTrading(
   masterAddr: Address,
   needsBuilderApproval: boolean
 ): Promise<{ agentAddress: Address; builderApproved: boolean }> {
-  await ensureArbitrumChain(provider);
-  const masterExch = new ExchangeClient({ transport, wallet: walletClient as any });
+  const masterExch = await createMobileMasterExchangeClient(provider, walletClient, masterAddr);
   const pk = generatePrivateKey();
   const agentAcc = privateKeyToAccount(pk);
 
@@ -289,8 +364,10 @@ export async function enableOneTapTrading(
   });
   saveSessionAgent(masterAddr, pk);
 
+  // On mobile phones, skip back-to-back 2nd popup so iOS/Android WalletConnect never hangs after 1st sign!
+  const isMobile = typeof window !== "undefined" && window.innerWidth < 768;
   let builderApproved = !needsBuilderApproval;
-  if (needsBuilderApproval && BUILDER_ADDRESS !== ZERO_ADDR) {
+  if (!isMobile && needsBuilderApproval && BUILDER_ADDRESS !== ZERO_ADDR) {
     try {
       const pctRate = `${(BUILDER_FEE_BPS / 100).toFixed(2)}%`;
       await masterExch.approveBuilderFee({
@@ -299,7 +376,7 @@ export async function enableOneTapTrading(
       });
       builderApproved = true;
     } catch {
-      // Agent is already approved and saved; don't block 1-Tap trading if user skips 2nd mobile prompt
+      // Agent is already approved and saved; don't block 1-Tap trading if user skips 2nd prompt
       builderApproved = false;
     }
   }
@@ -312,8 +389,7 @@ export async function transferSpotToPerp(
   amountUsd: number
 ): Promise<void> {
   if (amountUsd <= 0) throw new Error("Amount must be positive");
-  await ensureArbitrumChain(provider);
-  const exch = new ExchangeClient({ transport, wallet: walletClient as any });
+  const exch = await createMobileMasterExchangeClient(provider, walletClient);
   await exch.usdClassTransfer({
     amount: amountUsd.toFixed(2),
     toPerp: true,
@@ -325,8 +401,7 @@ export async function bindSnapPerpReferrer(
   walletClient: WalletClient,
   code = DEFAULT_REFERRAL_CODE
 ): Promise<void> {
-  await ensureArbitrumChain(provider);
-  const exch = new ExchangeClient({ transport, wallet: walletClient as any });
+  const exch = await createMobileMasterExchangeClient(provider, walletClient);
   await exch.setReferrer({ code: code.trim().toUpperCase() });
 }
 
@@ -337,8 +412,7 @@ export async function withdrawUsdcFromHyperliquid(
   amountUsd: number
 ): Promise<void> {
   if (amountUsd < 2) throw new Error("Minimum Hyperliquid withdrawal is $2 USDC.");
-  await ensureArbitrumChain(provider);
-  const exch = new ExchangeClient({ transport, wallet: walletClient as any });
+  const exch = await createMobileMasterExchangeClient(provider, walletClient, destination);
   await exch.withdraw3({
     destination,
     amount: amountUsd.toFixed(2),

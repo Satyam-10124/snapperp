@@ -1,5 +1,6 @@
-import type { Address, WalletClient } from "viem";
+import { stringToHex, type Address, type WalletClient } from "viem";
 import type { ComputedScalpPlan } from "./wall-scanner";
+import type { Eip1193Provider } from "./wallet";
 
 export interface LighterCredentials {
   accountIndex: number;
@@ -178,17 +179,29 @@ export async function ratchetRealLighterBe(
   return { newSlPx, txHash: String(json.txHash || "") };
 }
 
+function normalizeLighterSigV(sig: string): string {
+  const clean = sig.trim().startsWith("0x") ? sig.trim() : `0x${sig.trim()}`;
+  if (clean.length === 132) {
+    const vHex = clean.slice(130).toLowerCase();
+    if (vHex === "00") return `${clean.slice(0, 130)}1b`;
+    if (vHex === "01") return `${clean.slice(0, 130)}1c`;
+  }
+  return clean;
+}
+
 /**
- * 1-Tap Official Lighter ChangePubKey Session Onboarding (Zero manual key copy-paste!):
+ * 1-Tap Official Lighter ChangePubKey Session Onboarding (Mobile & Desktop Bulletproof!):
  * 1. Requests a fresh Poseidon-Schnorr keypair & ChangePubKey payload (index 42, trading-only)
  * 2. Prompts the user's connected wallet for ONE standard personal_sign ("Register Lighter Account")
+ *    using direct EIP-1193 personal_sign + automatic v (00/01 -> 1b/1c) normalization for mobile wallets!
  * 3. Broadcasts ChangePubKey to Lighter L2 mainnet & stores the trading-only key locally in browser storage.
  */
 export async function activateLighterOneTapSession(
   walletClient: WalletClient,
   address: Address,
   accountIndex?: number | null,
-  apiKeyIndex = 42
+  apiKeyIndex = 42,
+  provider?: Eip1193Provider | null
 ): Promise<{ creds: LighterCredentials; txHash: string }> {
   const prepRes = await fetch("/api/lighter/prepare-session", {
     method: "POST",
@@ -204,10 +217,38 @@ export async function activateLighterOneTapSession(
     throw new Error(prep?.error || "Could not prepare Lighter 1-Tap registration.");
   }
 
-  const l1Signature = await walletClient.signMessage({
-    account: address,
-    message: String(prep.messageToSign),
-  });
+  const msgStr = String(prep.messageToSign);
+  let rawSig = "";
+
+  // Mobile-bulletproof signing: try direct EIP-1193 personal_sign (hex) -> fallback raw text -> fallback viem
+  if (provider?.request) {
+    try {
+      rawSig = (await provider.request({
+        method: "personal_sign",
+        params: [stringToHex(msgStr), address],
+      })) as string;
+    } catch (err: any) {
+      if (err?.code === 4001 || /reject|denied|cancel/i.test(String(err?.message || ""))) {
+        throw err;
+      }
+      try {
+        rawSig = (await provider.request({
+          method: "personal_sign",
+          params: [msgStr, address],
+        })) as string;
+      } catch {
+        // fall through to viem
+      }
+    }
+  }
+  if (!rawSig) {
+    rawSig = await walletClient.signMessage({
+      account: address,
+      message: msgStr,
+    });
+  }
+
+  const l1Signature = normalizeLighterSigV(rawSig);
 
   const commitRes = await fetch("/api/lighter/commit-session", {
     method: "POST",
