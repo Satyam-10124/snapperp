@@ -179,7 +179,7 @@ export default function TradingTablesView({
                   <th className="py-2 px-2 font-black">Price / 24h</th>
                   <th className="py-2 px-2 font-black">5P Score</th>
                   <th className="py-2 px-2 font-black hidden sm:table-cell">5V Wall / RSI</th>
-                  <th className="py-2 px-2 font-black">Verdict</th>
+                  <th className="py-2 px-2 font-black hidden sm:table-cell">Verdict</th>
                   <th className="py-2 px-3 font-black text-right">Action</th>
                 </tr>
               </thead>
@@ -232,12 +232,15 @@ export default function TradingTablesView({
                           {sc >= 0 ? "+" : ""}
                           {sc.toFixed(0)}
                         </span>
+                        <div className="sm:hidden text-[9.5px] font-black text-muted mt-0.5 whitespace-nowrap">
+                          {m.grade === "A+" ? "A+ setup" : m.grade === "B" ? "B setup" : m.grade === "BLOCKED" ? "Blocked" : "No trade"}
+                        </div>
                       </td>
                       <td className="py-2 px-2 font-mono text-[10.5px] text-muted hidden sm:table-cell">
                         {m.compositeWallPct >= 0 ? "+" : ""}
                         {Math.round(m.compositeWallPct)}% · RSI {m.rsi1h ?? 50}
                       </td>
-                      <td className="py-2 px-2">
+                      <td className="py-2 px-2 hidden sm:table-cell">
                         <div
                           className={`font-extrabold text-[11px] ${
                             isAPlus ? "text-long-ink" : m.blocked ? "text-short-ink" : "text-ink"
@@ -258,7 +261,7 @@ export default function TradingTablesView({
                             selected ? "bg-lemon" : "bg-card"
                           }`}
                         >
-                          {selected ? "Active" : "Load ⚡"}
+                          {selected ? "Active" : "Load"}
                         </button>
                       </td>
                     </tr>
@@ -460,7 +463,7 @@ export default function TradingTablesView({
               </div>
               {hlLifetime.lifetimeFees > 0.05 && (
                 <div className="text-[10.5px] font-extrabold text-long-ink bg-long-tint/40 rounded-xl px-2.5 py-1.5 border border-ink/15">
-                  💡 Tip: You paid <strong>${hlLifetime.lifetimeFees.toFixed(2)}</strong> in Hyperliquid taker fees. On{" "}
+                  Tip: You paid <strong>${hlLifetime.lifetimeFees.toFixed(2)}</strong> in Hyperliquid taker fees. On{" "}
                   <strong>Lighter L2 (0.00% fee)</strong>, you keep 100% of your Gross Profit!
                 </div>
               )}

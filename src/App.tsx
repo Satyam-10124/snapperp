@@ -98,6 +98,8 @@ import { getLevelInfo } from "./lib/paper-engine";
 
 const CONFETTI_COLORS = ["#3DDC97", "#FFE45C", "#97FCE4", "#FF7A7A", "#E4DBFF"];
 const HAS_PRIVY = Boolean(import.meta.env.VITE_PRIVY_APP_ID);
+// Toasts: top-right on desktop (clear of the nav pills), top-center on phones (clear of the snap button).
+const IS_DESKTOP = typeof window !== "undefined" && window.matchMedia?.("(min-width: 1024px)").matches;
 
 export function App() {
   const [tab, setTab] = useState<AppTab>("cards");
@@ -108,6 +110,9 @@ export function App() {
       return "PAPER";
     }
   });
+  const modeRef = useRef(mode);
+  modeRef.current = mode;
+  // Phones: start with the chart folded so the card and Snap button sit on the first screen. Choice is remembered.
   const [liveVenue, setLiveVenue] = useState<"lighter" | "hyperliquid">(() => {
     try {
       return localStorage.getItem("snapperp_live_venue_v1") === "hyperliquid"
@@ -159,7 +164,22 @@ export function App() {
     return {};
   });
   const [loadingWalls, setLoadingWalls] = useState<boolean>(markets.length === 0);
-  const [showMobileChart, setShowMobileChart] = useState<boolean>(true);
+  const [showMobileChart, setShowMobileChart] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem("snapperp_mobile_chart_v1");
+      if (saved === "1" || saved === "0") return saved === "1";
+    } catch {
+      /* ignore */
+    }
+    return window.innerHeight >= 900;
+  });
+  useEffect(() => {
+    try {
+      localStorage.setItem("snapperp_mobile_chart_v1", showMobileChart ? "1" : "0");
+    } catch {
+      /* ignore */
+    }
+  }, [showMobileChart]);
 
   // SQLite DB-backed User Profile & Snaps
   const [dbUser, setDbUser] = useState<DbUserProfile | null>(null);
@@ -311,7 +331,7 @@ export function App() {
                 if ((r.snap.grossPnlUsd ?? r.snap.pnlUsd) > 0) {
                   playSfx("win", sfxOn);
                   confetti({ particleCount: 90, spread: 80, origin: { y: 0.7 }, colors: CONFETTI_COLORS });
-                  toast.success(`${s.symbol} L1 closed ${fmtPnl(r.snap.grossPnlUsd ?? r.snap.pnlUsd)}!`);
+                  toast.success(`${s.symbol} closed ${fmtPnl(r.snap.pnlUsd)} · verified on Hyperliquid`);
                 }
               }
             })
@@ -466,8 +486,11 @@ export function App() {
             .then((r) => {
               if (r) {
                 applySession(r.session);
-                playSfx("ratchet", sfxOn);
-                toast.success(`${pos.symbol} (Practice) auto-ratcheted to BE+ 🔒`);
+                // Practice events only speak up while you're in Practice (real desk stays quiet and separate).
+                if (modeRef.current === "PAPER") {
+                  playSfx("ratchet", sfxOn);
+                  toast.success(`${pos.symbol} stop moved to breakeven 🔒`, { id: `be-${pos.id}`, description: "This practice trade can't lose now." });
+                }
               }
             })
             .finally(() => autoClosingIdsRef.current.delete(pos.id));
@@ -485,15 +508,18 @@ export function App() {
               if (r) {
                 applySession(r.session);
                 refreshGlobalTables("PAPER");
+                // On the real desk, practice closes are recorded silently (no tab jump, no confetti).
+                if (modeRef.current !== "PAPER") return;
+                const label = r.snap.reason === "TP_HIT" ? "hit its target" : r.snap.reason === "BE_RATCHET" ? "closed at breakeven" : r.snap.reason === "SL_HIT" ? "hit its stop" : "closed";
                 if (r.snap.pnlUsd > 0) {
                   playSfx("win", sfxOn);
                   confetti({ particleCount: 90, spread: 80, origin: { y: 0.7 }, colors: CONFETTI_COLORS });
-                  toast.success(`${pos.symbol} (Practice) hit target! ${fmtPnl(r.snap.pnlUsd)} 🧸`);
+                  toast.success(`${pos.symbol} ${label} · ${fmtPnl(r.snap.pnlUsd)} 🧸`, { description: lessonFor(r.snap) });
                   setSelectedReceiptId(r.snap.id);
                   setTab("wins");
                 } else {
                   playSfx("loss", sfxOn);
-                  toast(`${pos.symbol} (Practice) closed ${fmtPnl(r.snap.pnlUsd)}.`);
+                  toast(`${pos.symbol} ${label} · ${fmtPnl(r.snap.pnlUsd)}`, { description: lessonFor(r.snap) });
                 }
               }
             })
@@ -572,7 +598,7 @@ export function App() {
     setConnectModalOpen(false);
     playSfx("pop", sfxOn);
     await ensureWalletSession(session);
-    toast.success(`Connected ${session.walletName} (${shortAddr(session.address)})!`);
+    toast.success(`${session.walletName} connected · ${shortAddr(session.address)}`);
     await Promise.all([refreshAccountAndChains(session.address), refreshGlobalTables(mode)]);
   }
 
@@ -623,7 +649,7 @@ export function App() {
       const updated = await updateDbHandle(dbUser.id, newHandle);
       applySession(updated);
       refreshGlobalTables(mode);
-      toast.success(`Handle updated to ${updated.user.handle}!`);
+      toast.success(`You're ${updated.user.handle} now`);
     } catch (e: unknown) {
       toast.error((e as Error)?.message || "Invalid handle");
       throw e;
@@ -668,7 +694,7 @@ export function App() {
     try {
       await transferSpotToPerp(walletSession?.provider ?? null, walletClient, amountUsd);
       playSfx("win", sfxOn);
-      toast.success(`Moved $${amountUsd.toFixed(2)} USDC from Spot → Perps!`);
+      toast.success(`Moved $${amountUsd.toFixed(2)} to perps`);
       await refreshAccountAndChains(walletAddress);
     } catch (e: unknown) {
       toast.error((e as Error)?.message || "Spot-to-Perps transfer failed");
@@ -757,7 +783,7 @@ export function App() {
     try {
       await withdrawUsdcFromHyperliquid(walletSession?.provider ?? null, walletClient, walletAddress, amountUsd);
       playSfx("pop", sfxOn);
-      toast.success(`Withdrawal of $${amountUsd.toFixed(2)} USDC requested to Arbitrum!`);
+      toast.success(`Withdrawing $${amountUsd.toFixed(2)} to Arbitrum`);
       setTimeout(() => refreshAccountAndChains(walletAddress), 3500);
     } catch (e: unknown) {
       toast.error((e as Error)?.message || "Withdrawal failed");
@@ -787,7 +813,7 @@ export function App() {
       if (mode === "PAPER") {
         const paperOpens = openSnaps.filter((s) => s.mode === "PAPER");
         if (paperOpens.length >= 3) {
-          toast("Ted can guard up to 3 practice scalps at once — close one first!");
+          toast("Ted guards 3 practice trades at a time. Close one first.");
           setTab("live");
           return;
         }
@@ -810,7 +836,7 @@ export function App() {
         }
         playSfx("snap", sfxOn);
         confetti({ particleCount: 70, spread: 72, origin: { y: 0.76 }, colors: CONFETTI_COLORS });
-        toast.success(`Snapped ${plan.market.side} ${plan.market.symbol} (Practice)!`);
+        toast.success(`${plan.market.symbol} ${plan.market.side.toLowerCase()} snapped · Ted is guarding`);
         refreshGlobalTables("PAPER");
         setTab("live");
         return;
@@ -818,7 +844,7 @@ export function App() {
 
       // REAL MONEY MODE — STRICTLY SEPARATED FROM PRACTICE!
       if (!walletAddress || !walletSession) {
-        toast("Login with Privy or connect your wallet to trade real USDC!");
+        toast("Log in or connect a wallet to trade real USDC");
         setConnectModalOpen(true);
         return;
       }
@@ -828,7 +854,7 @@ export function App() {
 
       if (liveVenue === "lighter") {
         if (!lighterCreds) {
-          toast("Add your trading-only Lighter API key in Wallet & Funds to scalp with 0.00% fees!");
+          toast("Add a trading-only Lighter key in Funds and Keys first");
           setTab("wallet");
           return;
         }
@@ -854,12 +880,12 @@ export function App() {
         }
         playSfx("snap", sfxOn);
         confetti({ particleCount: 90, spread: 80, origin: { y: 0.75 }, colors: CONFETTI_COLORS });
-        toast.success(`LIGHTER 0% FEE ${plan.market.side} ${plan.market.symbol} filled @ $${ltFill.avgPx}!`);
+        toast.success(`${plan.market.symbol} ${plan.market.side.toLowerCase()} filled at $${ltFill.avgPx} · Lighter, 0% fee`);
         await Promise.all([refreshAccountAndChains(walletAddress), refreshGlobalTables("LIVE")]);
         setTab("live");
       } else {
         if (plan.market.hlAssetIndex < 0) {
-          toast(`${plan.market.symbol} is not listed on Hyperliquid — switch venue to ⚡ Lighter!`);
+          toast(`${plan.market.symbol} isn't on Hyperliquid. Switch to Lighter.`);
           return;
         }
         if (!walletClient) {
@@ -867,12 +893,12 @@ export function App() {
           return;
         }
         if ((hlAccount?.accountValue ?? 0) < 1.5) {
-          toast("Fund your Hyperliquid balance first in Wallet & Funds!");
+          toast("Add funds to Hyperliquid first");
           setTab("wallet");
           return;
         }
         if (!hlAccount?.oneTapEnabled) {
-          toast("Enable Hyperliquid 1-Tap Agent in Wallet & Funds first!");
+          toast("Turn on one-tap trading for Hyperliquid first");
           setTab("wallet");
           return;
         }
@@ -903,7 +929,7 @@ export function App() {
         }
         playSfx("snap", sfxOn);
         confetti({ particleCount: 85, spread: 80, origin: { y: 0.75 }, colors: CONFETTI_COLORS });
-        toast.success(`LIVE HL ${plan.market.side} ${plan.market.symbol} filled @ $${fillRes.avgPx}!`);
+        toast.success(`${plan.market.symbol} ${plan.market.side.toLowerCase()} filled at $${fillRes.avgPx} · Hyperliquid`);
         await Promise.all([refreshAccountAndChains(walletAddress), refreshGlobalTables("LIVE")]);
         setTab("live");
       }
@@ -935,13 +961,13 @@ export function App() {
       if (r.snap.pnlUsd > 0) {
         playSfx("win", sfxOn);
         confetti({ particleCount: 95, spread: 82, origin: { y: 0.7 }, colors: CONFETTI_COLORS });
-        toast.success(`Practice banked ${fmtPnl(r.snap.pnlUsd)}! 🧸`, { description: lessonFor(r.snap) });
+        toast.success(`Banked ${fmtPnl(r.snap.pnlUsd)} in practice 🧸`, { description: lessonFor(r.snap) });
         setSharedSnap(null);
         setSelectedReceiptId(r.snap.id);
         setTab("wins");
       } else {
         playSfx("loss", sfxOn);
-        toast(`Practice closed ${fmtPnl(r.snap.pnlUsd)}.`);
+        toast(`Practice closed ${fmtPnl(r.snap.pnlUsd)}`, { description: lessonFor(r.snap) });
       }
     }
   }
@@ -1009,7 +1035,7 @@ export function App() {
 
   async function handleLockLighterBe(pos: LiveLighterPosition) {
     if (!lighterCreds || !walletAddress) {
-      toast("Connect your Lighter API key in Wallet & Funds first!");
+      toast("Add your Lighter key in Funds and Keys first");
       setTab("wallet");
       return;
     }
@@ -1037,7 +1063,7 @@ export function App() {
 
   async function handleCloseLighter(pos: LiveLighterPosition) {
     if (!lighterCreds || !walletAddress) {
-      toast("Connect your Lighter API key in Wallet & Funds first!");
+      toast("Add your Lighter key in Funds and Keys first");
       setTab("wallet");
       return;
     }
@@ -1316,7 +1342,7 @@ export function App() {
                     <div className="lg:hidden px-4 sm:px-5 pt-1.5">
                       <div className="flex items-center justify-between mb-1">
                         <span className="text-[11px] font-black text-muted">
-                          📈 Live TradingView · {activeMarket.symbol}
+                          Live chart · {activeMarket.symbol}
                         </span>
                         <button
                           type="button"
@@ -1456,7 +1482,7 @@ export function App() {
                   setLighterCreds(loadLighterCreds(walletAddress));
                   setLiveVenue("lighter");
                   playSfx("win", sfxOn);
-                  toast.success(`Lighter 0%-Fee Key #${creds.apiKeyIndex} armed in your browser!`);
+                  toast.success(`Lighter key #${creds.apiKeyIndex} saved in this browser`);
                 }}
                 onClearLighterCreds={() => {
                   clearLighterCreds(walletAddress);
@@ -1472,7 +1498,7 @@ export function App() {
                 onRefreshBalances={async () => {
                   if (walletAddress) {
                     await refreshAccountAndChains(walletAddress);
-                    toast.success("Balances refreshed!");
+                    toast.success("Balances updated");
                   }
                 }}
                 onResetPaper={async () => {
@@ -1480,15 +1506,16 @@ export function App() {
                     const s = await resetDbPaper(dbUser.id);
                     applySession(s);
                     playSfx("pop", sfxOn);
-                    toast("Fresh $1,000 play balance ready!");
+                    toast("Play balance reset to $1,000");
                   }
                 }}
                 onGoCards={() => setTab("cards")}
+                liveUnlocked={liveUnlocked}
               />
             )}
             {tab === "wallet" && (
               <div className="px-4 sm:px-5 lg:px-0 pt-3 pb-28 lg:pb-0 flex flex-col gap-3.5">
-                <LeagueCard refreshKey={closedSnaps.length} />
+                {mode === "PAPER" && <LeagueCard refreshKey={closedSnaps.length} />}
                 <StickerBook
                   closed={closedSnaps}
                   xp={dbUser?.xp ?? 0}
@@ -1555,7 +1582,7 @@ export function App() {
           busy={busyAction === "connect"}
           onPrivyLogin={() => {
             if (!privyControls?.ready) {
-              toast("Privy is initializing… try again in a second or use WalletConnect!");
+              toast("Login is still loading. Try again in a second.");
               return;
             }
             setConnectModalOpen(false);
@@ -1585,16 +1612,20 @@ export function App() {
         )}
 
         <Toaster
-          position="top-center"
+          position={IS_DESKTOP ? "top-right" : "top-center"}
+          offset={{ top: 16, right: 16 }}
+          mobileOffset={{ top: 150 }}
+          visibleToasts={2}
           toastOptions={{
+            classNames: { description: "!text-[#56507A] !font-bold" },
             style: {
-              border: "2.5px solid rgb(var(--c-line))",
+              border: "2.5px solid #16122B",
               boxShadow: "4px 4px 0 rgb(var(--c-shadow))",
               borderRadius: 18,
               fontFamily: "Nunito, system-ui, sans-serif",
               fontWeight: 800,
-              color: "rgb(var(--c-ink))",
-              background: "rgb(var(--c-card))",
+              color: "#16122B",
+              background: "#FFFFFF",
             },
           }}
         />

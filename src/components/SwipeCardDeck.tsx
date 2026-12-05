@@ -6,6 +6,7 @@ import WallMeter from "./WallMeter";
 import CandleChart from "./CandleChart";
 import { Bolt, Stat, fmtPx } from "./Bits";
 import Teddy from "./Teddy";
+import CoinBuddy from "./CoinBuddy";
 
 const RISK_CHIPS = [1, 2, 5, 10];
 
@@ -21,15 +22,12 @@ function tedCommentary(m: MarketWallSnapshot): string {
   if (m.blocked) return `5-Pillar Shield: ${m.verdict || "Wait for cleaner regime"}.`;
   if (gradeOf(m) === "WAIT") return "Signals disagree here. Ted sits this one out 🐾";
   const sc = m.pillarScore ?? m.compositeWallPct;
-  if (Math.abs(sc) >= 34) {
-    return `★ 5-Pillar A+ ${m.side}! Score ${sc >= 0 ? "+" : ""}${sc.toFixed(0)} · ATR-sized.`;
-  }
-  if (m.category === "metals") return `Macro Gold/Silver book: ${m.compositeWallPct >= 0 ? "+" : ""}${Math.round(m.compositeWallPct)}% wall on Lighter.`;
-  if (m.category === "stocks") return `24/7 US Equity wall on ${m.symbol}: ${m.compositeWallPct >= 0 ? "+" : ""}${Math.round(m.compositeWallPct)}%.`;
-  if (m.side === "LONG") {
-    return `5-venue bids +${Math.round(m.compositeWallPct)}% · RSI1h ${m.rsi1h ?? 50}.`;
-  }
-  return `5-venue asks ${Math.round(m.compositeWallPct)}% · RSI1h ${m.rsi1h ?? 50}.`;
+  const wall = Math.round(Math.abs(m.compositeWallPct));
+  const side = m.side === "LONG" ? "Buyers" : "Sellers";
+  if (Math.abs(sc) >= 34) return `${side} are stacked ${wall}% heavier and flow agrees. Clean one.`;
+  if (m.category === "metals") return `${side} lean ${wall}% on the ${m.symbol} book. Slow mover, small size.`;
+  if (m.category === "stocks") return `${side} lean ${wall}% on ${m.symbol}. Weekend books are thin.`;
+  return `${side} lean ${wall}% across venues. RSI ${m.rsi1h ?? 50}, decent not great.`;
 }
 
 export default function SwipeCardDeck({
@@ -163,7 +161,7 @@ export default function SwipeCardDeck({
       </div>
 
       {/* Scrollable coin switcher pills with live side dot */}
-      <div className="flex gap-1.5 pt-1 pb-1 overflow-x-auto no-scrollbar">
+      <div className="flex gap-1.5 pt-1 pb-1 overflow-x-auto no-scrollbar [mask-image:linear-gradient(to_right,black_88%,transparent)] pr-6">
         {deckMarkets.map((c, i) => {
           const active = i === safeIdx;
           const longDot = c.side === "LONG";
@@ -202,13 +200,12 @@ export default function SwipeCardDeck({
             {/* Card Header */}
             <div className="flex items-center justify-between gap-2 min-w-0">
               <div className="flex items-center gap-2 min-w-0">
-                <div
-                  className={`w-11 h-11 shrink-0 rounded-[14px] border-2 border-ink flex items-center justify-center font-display font-bold text-[13.5px] ${
-                    isLong ? "bg-long-tint text-long-ink" : "bg-short-tint text-short-ink"
-                  }`}
-                >
-                  {market.symbol}
-                </div>
+                <CoinBuddy
+                  symbol={market.symbol}
+                  category={market.category}
+                  mood={canTrade ? "happy" : gradeOf(market) === "BLOCKED" ? "worried" : "sleepy"}
+                  size={50}
+                />
                 <div className="min-w-0">
                   <div className="flex items-center gap-1.5 flex-wrap">
                     <span className="font-display font-bold text-[18px] leading-tight">
@@ -272,7 +269,7 @@ export default function SwipeCardDeck({
             <div className="bg-lilac rounded-2xl px-3 py-2 border-2 border-ink flex items-center justify-between gap-2 min-w-0">
               <div className="flex items-center gap-1.5 min-w-0">
                 <Sparkles className="w-3.5 h-3.5 shrink-0 text-ink" />
-                <span className="font-extrabold text-[12px] leading-snug truncate">
+                <span className="font-extrabold text-[12px] leading-snug line-clamp-2">
                   {tedCommentary(market)}
                 </span>
               </div>

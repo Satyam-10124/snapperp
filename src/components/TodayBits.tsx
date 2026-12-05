@@ -82,9 +82,9 @@ export function TodayStrip({
   streak: number;
 }) {
   return (
-    <div className="flex flex-col gap-1.5">
-      <QuestHUD closed={closed} streak={streak} />
-      <div className="bg-card rounded-[16px] border-2 border-ink shadow-[2px_2px_0_rgb(var(--c-shadow))] px-2.5 py-1.5">
+    <div className="bg-card rounded-[18px] border-2 border-ink shadow-[3px_3px_0_rgb(var(--c-shadow))] px-2.5 py-1.5 flex flex-col gap-1.5">
+      <QuestHUD closed={closed} streak={streak} bare />
+      <div className="border-t-2 border-dashed border-ink/10 pt-1.5">
         <StreakCalendar user={user} closed={allClosed} />
       </div>
     </div>
