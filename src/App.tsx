@@ -90,7 +90,11 @@ import WalletConnectModal from "./components/WalletConnectModal";
 import PrivySyncBridge, { type PrivyBridgeControls } from "./components/PrivySyncBridge";
 import { LevelChip, XpWatcher } from "./components/GameHUD";
 import { StickerBook, TalkingTed, ThemeToggle, useTheme } from "./components/CuteBits";
-import { LeagueCard, TodayStrip, liveDayStreak } from "./components/TodayBits";
+import { LeagueCard, liveDayStreak } from "./components/TodayBits";
+import { FreshSnaps, SnapMoment, TealHero, tedLine } from "./components/TedWorld";
+import { Pip } from "./components/HoodieTed";
+import HoneyPots from "./components/HoneyPots";
+import { winsToday as countWinsToday } from "./components/HabitBits";
 import Onboarding, { needsOnboarding } from "./components/Onboarding";
 import { PRACTICE_WINS_TO_UNLOCK, TiltPause, lessonFor, practiceWins, tiltPauseUntil } from "./components/HabitBits";
 import { outfitForLevel } from "./components/Teddy";
@@ -128,6 +132,7 @@ export function App() {
   const [showOnboarding, setShowOnboarding] = useState<boolean>(() => needsOnboarding());
   const [tiltPause, setTiltPause] = useState<{ until: number; plan: ComputedScalpPlan } | null>(null);
   const tiltOverrideUntilRef = useRef(0);
+  const [snapMoment, setSnapMoment] = useState<{ symbol: string; side: "LONG" | "SHORT"; real: boolean } | null>(null);
   const [selectedSymbol, setSelectedSymbol] = useState<string>("HYPE");
   const [selectedReceiptId, setSelectedReceiptId] = useState<string | null>(null);
   const [sharedSnap, setSharedSnap] = useState<DbSnapRecord | null>(null);
@@ -489,7 +494,7 @@ export function App() {
                 // Practice events only speak up while you're in Practice (real desk stays quiet and separate).
                 if (modeRef.current === "PAPER") {
                   playSfx("ratchet", sfxOn);
-                  toast.success(`${pos.symbol} stop moved to breakeven 🔒`, { id: `be-${pos.id}`, description: "This practice trade can't lose now." });
+                  toast.success(`${pos.symbol} locked at breakeven 🔒`, { id: `be-${pos.id}`, description: "Can't lose now" });
                 }
               }
             })
@@ -836,7 +841,7 @@ export function App() {
         }
         playSfx("snap", sfxOn);
         confetti({ particleCount: 70, spread: 72, origin: { y: 0.76 }, colors: CONFETTI_COLORS });
-        toast.success(`${plan.market.symbol} ${plan.market.side.toLowerCase()} snapped · Ted is guarding`);
+        setSnapMoment({ symbol: plan.market.symbol, side: plan.market.side, real: false });
         refreshGlobalTables("PAPER");
         setTab("live");
         return;
@@ -880,6 +885,7 @@ export function App() {
         }
         playSfx("snap", sfxOn);
         confetti({ particleCount: 90, spread: 80, origin: { y: 0.75 }, colors: CONFETTI_COLORS });
+        setSnapMoment({ symbol: plan.market.symbol, side: plan.market.side, real: true });
         toast.success(`${plan.market.symbol} ${plan.market.side.toLowerCase()} filled at $${ltFill.avgPx} · Lighter, 0% fee`);
         await Promise.all([refreshAccountAndChains(walletAddress), refreshGlobalTables("LIVE")]);
         setTab("live");
@@ -929,6 +935,7 @@ export function App() {
         }
         playSfx("snap", sfxOn);
         confetti({ particleCount: 85, spread: 80, origin: { y: 0.75 }, colors: CONFETTI_COLORS });
+        setSnapMoment({ symbol: plan.market.symbol, side: plan.market.side, real: true });
         toast.success(`${plan.market.symbol} ${plan.market.side.toLowerCase()} filled at $${fillRes.avgPx} · Hyperliquid`);
         await Promise.all([refreshAccountAndChains(walletAddress), refreshGlobalTables("LIVE")]);
         setTab("live");
@@ -1160,7 +1167,16 @@ export function App() {
     }
     setMode(m);
   };
+  const closeSnapMoment = useCallback(() => setSnapMoment(null), []);
   const tedOutfit = outfitForLevel(getLevelInfo(dbUser?.xp ?? 0).level);
+  const tedNow = tedLine({
+    markets,
+    openSnaps: openSnaps.filter((s) => s.mode === mode),
+    mids,
+    tiltUntil: tiltPauseUntil(closedSnaps),
+    handle: dbUser?.handle,
+  });
+  const myLastWin = closedSnaps.find((s) => s.mode === mode && s.pnlUsd > 0) ?? null;
 
   return (
     <div
@@ -1244,9 +1260,9 @@ export function App() {
             <div className="hidden lg:flex items-center gap-1.5 bg-card p-1.5 rounded-full border-[2.5px] border-ink shadow-[4px_4px_0_rgb(var(--c-shadow))]">
               {[
                 { id: "cards" as const, label: isLiveMode ? "Trade" : "Practice" },
-                { id: "live" as const, label: liveCount > 0 ? `Open (${liveCount})` : "Open" },
+                { id: "live" as const, label: liveCount > 0 ? `Guard (${liveCount})` : "Guard" },
                 { id: "wins" as const, label: "Receipts" },
-                { id: "wallet" as const, label: isLiveMode ? "Funds & Keys" : "Challenge" },
+                { id: "wallet" as const, label: "Den" },
               ].map((t) => (
                 <button
                   key={t.id}
@@ -1326,8 +1342,33 @@ export function App() {
         </header>
 
         {tab === "cards" && (
-          <div className="px-4 sm:px-5 lg:px-0 pt-0.5 pb-1 lg:max-w-[420px]">
-            <TodayStrip user={dbUser} closed={closedSnaps.filter((s) => s.mode === mode)} allClosed={closedSnaps} streak={dbUser?.streak ?? 0} />
+          <div className="px-4 sm:px-5 lg:px-0 pt-0.5 pb-1 lg:max-w-[420px] flex flex-col gap-2">
+            <TealHero
+              pose={tedNow.pose}
+              text={tedNow.text}
+              outfit={tedOutfit}
+              winsToday={countWinsToday(closedSnaps.filter((s) => s.mode === mode))}
+              goal={3}
+              onJar={() => setTab("wallet")}
+            />
+            <FreshSnaps
+              snaps={recentGlobalSnaps}
+              me={dbUser?.handle}
+              myLast={myLastWin}
+              onOpen={(s) => {
+                setSharedSnap(s);
+                setTab("wins");
+              }}
+              onOpenMine={() => {
+                if (myLastWin) {
+                  setSharedSnap(null);
+                  setSelectedReceiptId(myLastWin.id);
+                  setTab("wins");
+                } else {
+                  document.getElementById("snap-deck")?.scrollIntoView({ behavior: "smooth", block: "start" });
+                }
+              }}
+            />
           </div>
         )}
 
@@ -1367,6 +1408,7 @@ export function App() {
                     </div>
                   )}
 
+                  <div id="snap-deck" className="scroll-mt-4" />
                   <SwipeCardDeck
                     markets={markets}
                     selectedSymbol={selectedSymbol}
@@ -1458,6 +1500,27 @@ export function App() {
               />
             )}
 
+            {tab === "wallet" && (
+              <div className="px-4 sm:px-5 lg:px-0 pt-1 pb-3">
+                <HoneyPots
+                  user={dbUser}
+                  closed={closedSnaps}
+                  outfit={tedOutfit}
+                  hlUsd={hlAccount?.accountValue ?? 0}
+                  lighterUsd={lighterAccount?.collateral ?? chainBalances?.lighterCollateral ?? 0}
+                  walletUsd={(chainBalances?.baseUsdc ?? 0) + (chainBalances?.arbUsdc ?? 0)}
+                  connected={Boolean(walletAddress)}
+                  mode={mode}
+                  onConnect={() => setConnectModalOpen(true)}
+                  onFund={() => {
+                    if (mode !== "LIVE") gatedSetMode("LIVE");
+                    window.setTimeout(() => document.getElementById("funds")?.scrollIntoView({ behavior: "smooth", block: "start" }), 50);
+                  }}
+                  onPractice={() => setTab("cards")}
+                />
+                <div id="funds" className="scroll-mt-4" />
+              </div>
+            )}
             {tab === "wallet" && (
               <WalletPlayView
                 mode={mode}
@@ -1597,6 +1660,7 @@ export function App() {
         />
 
         <XpWatcher xp={dbUser?.xp} />
+        <SnapMoment moment={snapMoment} onDone={closeSnapMoment} />
         {showOnboarding && <Onboarding onDone={() => setShowOnboarding(false)} />}
         {tiltPause && (
           <TiltPause
@@ -1611,21 +1675,31 @@ export function App() {
           />
         )}
 
+        {/* Ted's pill: a Dynamic-Island style note pinned above the content. One at a time,
+            short-lived, swipe to dismiss, and it sits under full-screen moments (welcome, breather,
+            snap moment) so nothing ever lands in the middle of the screen. */}
         <Toaster
           position={IS_DESKTOP ? "top-right" : "top-center"}
           offset={{ top: 16, right: 16 }}
-          mobileOffset={{ top: 150 }}
-          visibleToasts={2}
+          mobileOffset={{ top: 8, left: 12, right: 12 }}
+          visibleToasts={1}
+          duration={2600}
+          gap={6}
+          style={{ zIndex: 45 }}
+          icons={{
+            success: <Pip size={20} />,
+            info: <Pip size={20} />,
+            warning: <span aria-hidden>🍯</span>,
+            error: <span aria-hidden>🧸</span>,
+          }}
           toastOptions={{
-            classNames: { description: "!text-[#56507A] !font-bold" },
-            style: {
-              border: "2.5px solid #16122B",
-              boxShadow: "4px 4px 0 rgb(var(--c-shadow))",
-              borderRadius: 18,
-              fontFamily: "Nunito, system-ui, sans-serif",
-              fontWeight: 800,
-              color: "#16122B",
-              background: "#FFFFFF",
+            unstyled: true,
+            classNames: {
+              toast: "ted-pill",
+              title: "ted-pill-title",
+              description: "ted-pill-desc",
+              icon: "ted-pill-icon",
+              error: "ted-pill-error",
             },
           }}
         />

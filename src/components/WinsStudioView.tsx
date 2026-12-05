@@ -3,7 +3,7 @@ import { toPng } from "html-to-image";
 import { toast } from "sonner";
 import { Copy, Download, ArrowLeft } from "lucide-react";
 import type { DbSnapRecord, DbUserProfile } from "../lib/api";
-import Teddy from "./Teddy";
+import HoodieTed, { Pip, TealScene } from "./HoodieTed";
 import { Flame, fmtPx, fmtPnl } from "./Bits";
 
 const APP_ORIGIN =
@@ -55,7 +55,7 @@ export default function WinsStudioView({
     return (
       <div className="px-5 pt-14 pb-28 lg:pb-8 flex flex-col items-center gap-4 text-center">
         <div className="w-32 h-32 rounded-full bg-lilac border-[2.5px] border-ink flex items-center justify-center animate-float">
-          <Teddy size={102} mood="happy" />
+          <HoodieTed pose="detect" size={120} />
         </div>
         <div className="font-display font-bold text-2xl">No receipts yet</div>
         <p className="text-muted font-bold text-sm m-0 max-w-[270px]">
@@ -167,7 +167,35 @@ export default function WinsStudioView({
             ✦ HOLO
           </span>
         )}
-        <Teddy size={102} mood={isWin ? (activeTrade.rMultiple >= 1.5 ? "rich" : "happy") : "sad"} />
+        <div className="relative w-full h-[156px] rounded-[22px] border-2 border-black overflow-hidden">
+          <TealScene cx={0.5} cy={0.55} rings={7} />
+          <div className="absolute inset-x-0 -bottom-2 flex justify-center">
+            <HoodieTed pose={isWin ? "win" : "zen"} size={120} label={isWin ? "Ted celebrating" : "Ted shrugging it off"} />
+          </div>
+          {isHolo && (
+            <div className="absolute left-3 bottom-3 bob">
+              <Pip size={40} />
+            </div>
+          )}
+          {activeTrade.mode === "LIVE" && activeTrade.verified && (
+            <div
+              role="img"
+              aria-label="Verified on-chain"
+              className="absolute left-3 top-3 w-[62px] h-[62px] rounded-full border-[2.5px] border-dashed border-[#3DDC97] bg-[#0F3D36] flex flex-col items-center justify-center -rotate-[8deg]"
+            >
+              <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M12 3l7 3v5c0 5-3.5 8-7 10-3.5-2-7-5-7-10V6z" fill="#3DDC97" stroke="#16122B" strokeWidth="2" />
+                <path d="M8.5 12l2.5 2.5 4.5-5" fill="none" stroke="#16122B" strokeWidth="2.2" strokeLinecap="round" />
+              </svg>
+              <span className="text-[7.5px] font-black text-[#97FCE4] leading-tight text-center">VERIFIED<br />ON-CHAIN</span>
+            </div>
+          )}
+          {!isWin && (
+            <span className="absolute right-3 top-3 text-[10.5px] font-black bg-white text-[#16122B] border-2 border-[#16122B] rounded-full px-2 py-0.5">
+              Stop did its job
+            </span>
+          )}
+        </div>
         <div className="text-[12.5px] font-extrabold text-muted text-center">
           {handle} · {activeTrade.symbol} {activeTrade.side.toLowerCase()} ·{" "}
           {activeTrade.mode === "LIVE"

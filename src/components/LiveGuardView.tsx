@@ -2,8 +2,9 @@ import { ShieldCheck, Lock } from "lucide-react";
 import type { DbSnapRecord } from "../lib/api";
 import type { LiveHlAccountState, LiveHlPosition } from "../lib/hyperliquid";
 import type { LiveLighterAccountState, LiveLighterPosition } from "../lib/lighter";
-import Teddy from "./Teddy";
 import CandleChart from "./CandleChart";
+import GuardScene from "./GuardScene";
+import HoodieTed from "./HoodieTed";
 import { Stat, fmtPx, fmtPnl } from "./Bits";
 
 interface Rung {
@@ -86,7 +87,7 @@ export default function LiveGuardView({
     return (
       <div className="px-5 pt-14 pb-28 lg:pb-8 flex flex-col items-center gap-4 text-center">
         <div className="w-32 h-32 rounded-full bg-lilac border-[2.5px] border-ink flex items-center justify-center animate-float">
-          <Teddy size={102} mood="idle" />
+          <HoodieTed pose="zen" size={120} />
         </div>
         <div className="font-display font-bold text-2xl">Ted is resting</div>
         <p className="text-muted font-bold text-sm m-0 max-w-[280px]">
@@ -145,7 +146,7 @@ export default function LiveGuardView({
                       {fmtPnl(upnl)}
                     </div>
                   </div>
-                  <Teddy size={74} mood={upnl > riskUsd * 0.5 ? "hype" : upnl >= 0 ? "guard" : "idle"} />
+                  <HoodieTed pose="phone" size={72} />
                 </div>
 
                 <div className="grid grid-cols-3 gap-2">
@@ -160,7 +161,7 @@ export default function LiveGuardView({
 
                 {/* Live candle mini-chart on mobile (desktop already shows full chart on right!) */}
                 <div className="lg:hidden">
-                  <CandleChart
+                  <GuardScene
                     symbol={pos.symbol}
                     pxDecimals={pxDec}
                     livePx={mid}
@@ -168,7 +169,7 @@ export default function LiveGuardView({
                     slPx={pos.slPx}
                     tpPx={pos.tpPx}
                     side={pos.side}
-                    compact
+                    beLocked={pos.beLocked}
                   />
                 </div>
               </div>
@@ -272,7 +273,7 @@ export default function LiveGuardView({
                       {fmtPnl(upnl)}
                     </div>
                   </div>
-                  <Teddy size={74} mood={upnl >= 0 ? "guard" : "idle"} />
+                  <HoodieTed pose="phone" size={72} />
                 </div>
 
                 <div className="grid grid-cols-3 gap-2">
@@ -282,7 +283,7 @@ export default function LiveGuardView({
                 </div>
 
                 <div className="lg:hidden">
-                  <CandleChart
+                  <GuardScene
                     symbol={pos.symbol}
                     pxDecimals={pxDec}
                     livePx={mid}
@@ -290,7 +291,6 @@ export default function LiveGuardView({
                     slPx={slApprox}
                     tpPx={tpApprox}
                     side={pos.side}
-                    compact
                   />
                 </div>
               </div>
@@ -345,7 +345,7 @@ export default function LiveGuardView({
                       {fmtPnl(upnl)}
                     </div>
                   </div>
-                  <Teddy size={74} mood={upnl >= 0 ? "guard" : "idle"} />
+                  <HoodieTed pose="phone" size={72} />
                 </div>
 
                 <div className="grid grid-cols-3 gap-2">
@@ -355,7 +355,7 @@ export default function LiveGuardView({
                 </div>
 
                 <div className="lg:hidden">
-                  <CandleChart
+                  <GuardScene
                     symbol={pos.coin}
                     pxDecimals={pxDec}
                     livePx={mid}
@@ -363,7 +363,6 @@ export default function LiveGuardView({
                     slPx={slApprox}
                     tpPx={tpApprox}
                     side={pos.side}
-                    compact
                   />
                 </div>
               </div>

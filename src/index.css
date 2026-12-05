@@ -265,3 +265,41 @@
 /* Streak calendar flame pop */
 @keyframes flamePop { 0% { transform: scale(0.6); } 70% { transform: scale(1.15); } 100% { transform: scale(1); } }
 .flame-pop { animation: flamePop 0.4s ease-out both; }
+
+/* Hoodie Ted world: tiny life in the characters (paused for reduced motion) */
+@keyframes tedBlink { 0%, 92%, 100% { transform: scaleY(1); } 95% { transform: scaleY(0.1); } }
+.ted-blink { transform-box: fill-box; transform-origin: center; animation: tedBlink 4.2s infinite; }
+@keyframes pipFlap { 0%, 100% { transform: rotate(0deg); } 50% { transform: rotate(-14deg); } }
+.pip-wing { transform-box: fill-box; transform-origin: bottom center; animation: pipFlap 0.35s ease-in-out infinite; }
+@keyframes twinkle { 0%, 100% { opacity: .85; } 50% { opacity: .3; } }
+.twinkle { animation: twinkle 2.6s ease-in-out infinite; }
+@keyframes bob { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-5px); } }
+.bob { animation: bob 2.8s ease-in-out infinite; }
+@keyframes storyRing { to { transform: rotate(360deg); } }
+.story-ring { animation: storyRing 6s linear infinite; }
+@media (prefers-reduced-motion: reduce) {
+  .ted-blink, .pip-wing, .twinkle, .bob, .story-ring { animation: none; }
+}
+
+/* ---- Ted's pill (toasts) ------------------------------------------------ */
+.ted-pill {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 44px;
+  padding: 7px 14px 7px 9px;
+  border-radius: 999px;
+  background: #0B2F2A;
+  border: 2px solid #97FCE4;
+  box-shadow: 0 6px 18px rgb(11 47 42 / 0.35);
+  color: #FFFFFF;
+  font-family: Nunito, system-ui, sans-serif;
+}
+.ted-pill-icon { flex: none; display: grid; place-items: center; width: 28px; height: 28px; border-radius: 999px; background: #FFE45C; }
+.ted-pill-title { font-weight: 900; font-size: 13px; line-height: 1.2; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ted-pill-desc { font-weight: 700; font-size: 11px; line-height: 1.2; color: #97FCE4; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ted-pill > div:not(.ted-pill-icon) { min-width: 0; }
+.ted-pill-error { border-color: #FF8FA3; }
+.ted-pill-error .ted-pill-icon { background: #FFD1DA; }
+@media (min-width: 1024px) { .ted-pill { border-radius: 18px; } }
