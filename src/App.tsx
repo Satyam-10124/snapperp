@@ -92,6 +92,7 @@ import { LevelChip, XpWatcher } from "./components/GameHUD";
 import { StickerBook, TalkingTed, ThemeToggle, useTheme } from "./components/CuteBits";
 import { LeagueCard, liveDayStreak } from "./components/TodayBits";
 import { FreshSnaps, SnapMoment, TealHero, tedLine } from "./components/TedWorld";
+import { Pip } from "./components/HoodieTed";
 import HoneyPots from "./components/HoneyPots";
 import { winsToday as countWinsToday } from "./components/HabitBits";
 import Onboarding, { needsOnboarding } from "./components/Onboarding";
@@ -493,7 +494,7 @@ export function App() {
                 // Practice events only speak up while you're in Practice (real desk stays quiet and separate).
                 if (modeRef.current === "PAPER") {
                   playSfx("ratchet", sfxOn);
-                  toast.success(`${pos.symbol} stop moved to breakeven 🔒`, { id: `be-${pos.id}`, description: "This practice trade can't lose now." });
+                  toast.success(`${pos.symbol} locked at breakeven 🔒`, { id: `be-${pos.id}`, description: "Can't lose now" });
                 }
               }
             })
@@ -1674,21 +1675,31 @@ export function App() {
           />
         )}
 
+        {/* Ted's pill: a Dynamic-Island style note pinned above the content. One at a time,
+            short-lived, swipe to dismiss, and it sits under full-screen moments (welcome, breather,
+            snap moment) so nothing ever lands in the middle of the screen. */}
         <Toaster
           position={IS_DESKTOP ? "top-right" : "top-center"}
           offset={{ top: 16, right: 16 }}
-          mobileOffset={{ top: 150 }}
-          visibleToasts={2}
+          mobileOffset={{ top: 8, left: 12, right: 12 }}
+          visibleToasts={1}
+          duration={2600}
+          gap={6}
+          style={{ zIndex: 45 }}
+          icons={{
+            success: <Pip size={20} />,
+            info: <Pip size={20} />,
+            warning: <span aria-hidden>🍯</span>,
+            error: <span aria-hidden>🧸</span>,
+          }}
           toastOptions={{
-            classNames: { description: "!text-[#56507A] !font-bold" },
-            style: {
-              border: "2.5px solid #16122B",
-              boxShadow: "4px 4px 0 rgb(var(--c-shadow))",
-              borderRadius: 18,
-              fontFamily: "Nunito, system-ui, sans-serif",
-              fontWeight: 800,
-              color: "#16122B",
-              background: "#FFFFFF",
+            unstyled: true,
+            classNames: {
+              toast: "ted-pill",
+              title: "ted-pill-title",
+              description: "ted-pill-desc",
+              icon: "ted-pill-icon",
+              error: "ted-pill-error",
             },
           }}
         />

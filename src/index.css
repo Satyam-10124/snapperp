@@ -280,3 +280,26 @@
 @media (prefers-reduced-motion: reduce) {
   .ted-blink, .pip-wing, .twinkle, .bob, .story-ring { animation: none; }
 }
+
+/* ---- Ted's pill (toasts) ------------------------------------------------ */
+.ted-pill {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 44px;
+  padding: 7px 14px 7px 9px;
+  border-radius: 999px;
+  background: #0B2F2A;
+  border: 2px solid #97FCE4;
+  box-shadow: 0 6px 18px rgb(11 47 42 / 0.35);
+  color: #FFFFFF;
+  font-family: Nunito, system-ui, sans-serif;
+}
+.ted-pill-icon { flex: none; display: grid; place-items: center; width: 28px; height: 28px; border-radius: 999px; background: #FFE45C; }
+.ted-pill-title { font-weight: 900; font-size: 13px; line-height: 1.2; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ted-pill-desc { font-weight: 700; font-size: 11px; line-height: 1.2; color: #97FCE4; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ted-pill > div:not(.ted-pill-icon) { min-width: 0; }
+.ted-pill-error { border-color: #FF8FA3; }
+.ted-pill-error .ted-pill-icon { background: #FFD1DA; }
+@media (min-width: 1024px) { .ted-pill { border-radius: 18px; } }
