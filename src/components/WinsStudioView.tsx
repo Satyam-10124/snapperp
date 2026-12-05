@@ -97,7 +97,7 @@ export default function WinsStudioView({
         a.href = dataUrl;
         a.download = `snapperp-${activeTrade.symbol.toLowerCase()}-receipt.png`;
         a.click();
-        toast.success("Receipt PNG downloaded!");
+        toast.success("Receipt saved");
       }
     } catch (e: unknown) {
       if ((e as { name?: string })?.name !== "AbortError") {
@@ -111,7 +111,7 @@ export default function WinsStudioView({
   function copyLink() {
     navigator.clipboard
       ?.writeText(shareUrl)
-      .then(() => toast.success(`Copied permalink (${activeTrade.id})!`))
+      .then(() => toast.success("Link copied"))
       .catch(() => toast(shareUrl));
   }
 
@@ -190,7 +190,7 @@ export default function WinsStudioView({
         )}
         <div className="flex items-center gap-2">
           <div className="chip bg-card sticker-sm">
-            <Flame /> {streak} streak
+            <Flame /> {streak} in a row
           </div>
           <div className="chip bg-ice sticker-sm text-ink">
             {activeTrade.rMultiple >= 0 ? "+" : ""}

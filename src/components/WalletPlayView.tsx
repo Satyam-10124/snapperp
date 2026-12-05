@@ -16,6 +16,7 @@ import {
   ArrowRightLeft,
   KeyRound,
   Trash2,
+  Lock,
 } from "lucide-react";
 import { getLevelInfo } from "../lib/paper-engine";
 import type { DbSnapRecord, DbUserProfile } from "../lib/api";
@@ -60,6 +61,7 @@ export default function WalletPlayView({
   onRefreshBalances,
   onResetPaper,
   onGoCards,
+  liveUnlocked = true,
 }: {
   mode: "PAPER" | "LIVE";
   setMode: (m: "PAPER" | "LIVE") => void;
@@ -88,6 +90,7 @@ export default function WalletPlayView({
   onRefreshBalances: () => Promise<void>;
   onResetPaper: () => void;
   onGoCards: () => void;
+  liveUnlocked?: boolean;
 }) {
   const [fundTab, setFundTab] = useState<"deposit" | "withdraw">("deposit");
   const [destVenue, setDestVenue] = useState<"lighter" | "hyperliquid">("lighter");
@@ -141,7 +144,6 @@ export default function WalletPlayView({
   const paperLiveEquity = paperCash + paperOpenUpnl;
   const paperFreeMargin = Math.max(0, paperLiveEquity - paperMarginUsed);
 
-  const recent3 = modeSnaps.slice(0, UNLOCK_WINS);
   const parsedAmount = Number(amountStr) || 0;
 
   const statsVol = mode === "LIVE" ? user?.liveStats?.volumeUsd ?? 0 : user?.paperStats?.volumeUsd ?? 0;
@@ -173,7 +175,7 @@ export default function WalletPlayView({
 
   async function handleDeposit() {
     if (!walletAddress) {
-      toast("Login / Connect your wallet first!");
+      toast("Connect your wallet first");
       onOpenConnectModal();
       return;
     }
@@ -284,9 +286,9 @@ export default function WalletPlayView({
           {/* Real-Math Paper Desk Account Summary */}
           <div className="w-full bg-card rounded-[24px] sticker p-4 flex flex-col gap-2.5">
             <div className="flex items-center justify-between">
-              <div className="font-display font-bold text-[17px]">📊 Real-Time Paper Desk</div>
-              <span className="text-[10.5px] font-black px-2 py-0.5 rounded-full bg-aqua border border-ink">
-                LIVE EXCHANGE PX
+              <div className="font-display font-bold text-[17px]">Practice account</div>
+              <span className="text-[10.5px] font-black px-2 py-0.5 rounded-full bg-aqua border border-ink whitespace-nowrap">
+                Real prices
               </span>
             </div>
             <div className="grid grid-cols-2 gap-2">
@@ -323,33 +325,32 @@ export default function WalletPlayView({
 
           <div className="w-full bg-card rounded-[24px] sticker px-4 py-4">
             <div className="flex justify-between items-center mb-2">
-              <div className="font-display font-bold text-[17px]">🎮 Practice 3-Win Challenge</div>
+              <div className="font-display font-bold text-[17px] flex items-center gap-1.5">
+                <Lock className="w-4 h-4" /> Unlock real money
+              </div>
               <div className="text-xs font-extrabold text-muted">
-                {Math.min(modeWins.length, UNLOCK_WINS)} / {UNLOCK_WINS} wins
+                {Math.min(modeWins.length, UNLOCK_WINS)} / {UNLOCK_WINS} practice wins
               </div>
             </div>
             <div className="flex gap-2">
               {Array.from({ length: UNLOCK_WINS }).map((_, i) => {
-                const t = recent3[i];
+                const t = modeWins[i];
                 if (!t) {
                   return (
                     <div
                       key={i}
-                      className="flex-1 h-[54px] rounded-2xl border-2 border-dashed border-[#A89FD6] flex items-center justify-center text-xs font-extrabold text-muted"
+                      className="flex-1 h-[54px] rounded-2xl border-2 border-dashed border-ink/25 flex items-center justify-center text-xs font-extrabold text-muted"
                     >
-                      next card
+                      win #{i + 1}
                     </div>
                   );
                 }
-                const win = t.pnlUsd > 0;
                 return (
                   <div
                     key={t.id}
-                    className={`flex-1 h-[54px] rounded-2xl border-2 border-ink flex flex-col items-center justify-center ${
-                      win ? "bg-long-tint text-long-ink" : "bg-short-tint text-short-ink"
-                    }`}
+                    className="flex-1 h-[54px] rounded-2xl border-2 border-ink flex flex-col items-center justify-center bg-long-tint text-long-ink"
                   >
-                    <span className="font-display font-bold leading-none">{win ? "✓" : "×"}</span>
+                    <span className="font-display font-bold leading-none">✓</span>
                     <span className="text-[11px] font-extrabold">
                       {t.symbol} {fmtPnl(t.pnlUsd)}
                     </span>
@@ -361,7 +362,7 @@ export default function WalletPlayView({
               <span>Play balance ${paperCash.toFixed(2)}</span>
               <div className="flex items-center gap-3">
                 <button onClick={onResetPaper} className="inline-flex items-center gap-1 underline text-muted">
-                  <RotateCcw className="w-3 h-3" /> Reset $1k
+                  <RotateCcw className="w-3 h-3" /> Reset to $1k
                 </button>
                 <button onClick={onGoCards} className="underline text-ink font-extrabold">
                   Play cards →
@@ -371,15 +372,21 @@ export default function WalletPlayView({
           </div>
 
           <div className="w-full bg-night text-white rounded-[24px] sticker p-4 flex flex-col gap-2.5">
-            <div className="font-display font-bold text-lg text-lemon">Ready for Real Money?</div>
-            <p className="text-xs font-bold text-[#D7D0F5] m-0">
-              Switch to the isolated <strong>Real Money Desk</strong> to trade with <strong>0.00% fees on Lighter L2</strong> or 1-Tap on Hyperliquid Unified!
+            <div className="font-display font-bold text-lg text-lemon">
+              {liveUnlocked ? "Real money is unlocked" : "Real money opens after 3 wins"}
+            </div>
+            <p className="text-xs font-bold text-white/75 m-0">
+              {liveUnlocked
+                ? "Same cards, real USDC. 0% fees on Lighter, or one-tap trading on Hyperliquid. Start small."
+                : "Ted wants to see your plan work with play money first. It keeps the first real trade from being a guess."}
             </p>
             <button
-              onClick={() => setMode("LIVE")}
-              className="h-12 rounded-[16px] bg-long text-ink border-2 border-black font-display font-bold text-base press"
+              onClick={() => (liveUnlocked ? setMode("LIVE") : onGoCards())}
+              className={`h-12 rounded-[16px] border-2 border-black font-display font-bold text-base press ${
+                liveUnlocked ? "bg-long text-ink" : "bg-lemon text-ink"
+              }`}
             >
-              ⚡ Switch to Real Money Desk →
+              {liveUnlocked ? "Open the real desk →" : "Practice a card →"}
             </button>
           </div>
         </>

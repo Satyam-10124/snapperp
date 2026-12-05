@@ -17,6 +17,7 @@ export function LevelChip({ xp, onClick }: { xp: number; onClick?: () => void })
       aria-label={`Level ${lv.level} ${lv.tier}, ${xp} XP, ${lv.progressPct}% to next level`}
       title={`${lv.tier} · ${xp} XP`}
     >
+      <span className="text-[9.5px] font-black text-ink/70 pl-1">LV</span>
       <span className="w-6 h-6 rounded-full bg-night text-lemon font-display font-bold text-[12px] flex items-center justify-center">
         {lv.level}
       </span>
@@ -35,7 +36,7 @@ const t0 = () => {
 };
 
 /** One compact row: daily win ring + quest pips. Keeps the snap button above the fold on phones. */
-export function QuestHUD({ closed, streak }: { closed: DbSnapRecord[]; streak: number }) {
+export function QuestHUD({ closed, streak, bare = false }: { closed: DbSnapRecord[]; streak: number; bare?: boolean }) {
   const [open, setOpen] = useState(false);
   const today = closed.filter((s) => (s.closedAt ?? 0) >= t0());
   const wins = Math.min(today.filter((s) => s.pnlUsd > 0).length, 3);
@@ -46,14 +47,14 @@ export function QuestHUD({ closed, streak }: { closed: DbSnapRecord[]; streak: n
       <button
         onClick={() => setOpen((o) => !o)}
         aria-expanded={open}
-        className="w-full flex items-center gap-2.5 bg-card rounded-[16px] border-2 border-ink shadow-[2px_2px_0_rgb(var(--c-shadow))] px-2.5 py-1 text-left press"
+        className={`w-full flex items-center gap-2.5 text-left ${bare ? "px-0.5 py-0.5" : "bg-card rounded-[16px] border-2 border-ink shadow-[2px_2px_0_rgb(var(--c-shadow))] px-2.5 py-1 press"}`}
       >
         <HoneyJar filled={wins} of={3} />
         <span className="flex-1 min-w-0">
           <span className="block font-display font-bold text-[13.5px] leading-tight truncate">
             {wins >= 3 ? "Daily goal done! 🍯" : `Win ${3 - wins} more today`}
           </span>
-          <span className="block text-[10.5px] font-extrabold text-muted">{streak > 0 ? `${streak}-win streak` : "Practice wins count"}</span>
+          <span className="block text-[10.5px] font-extrabold text-muted">{streak > 1 ? `${streak} wins in a row` : "Only wins fill the jar"}</span>
         </span>
         <span className="flex items-center gap-1 text-[11px] font-black">
           Quests
