@@ -2063,8 +2063,8 @@ asyncio.run(main())
       const source = body.source === "lighter" ? "lighter" : "hyperliquid";
       const destChainId = Number(body.destChainId || 8453);
       const amountUsd = Number(body.amountUsd || 0);
-      if (!/^0x[a-fA-F0-9]{40}$/.test(userAddr) || amountUsd < 2 || amountUsd > 1_000_000) {
-        return sendJson(res, 400, { error: "Enter a valid wallet address and withdrawal amount (>= $2 USDC)." });
+      if (!/^0x[a-fA-F0-9]{40}$/.test(userAddr) || amountUsd < 1 || amountUsd > 1_000_000) {
+        return sendJson(res, 400, { error: "Enter a valid wallet address and withdrawal amount (>= $1 USDC)." });
       }
       const destUsdc =
         destChainId === 42161
@@ -2121,8 +2121,8 @@ asyncio.run(main())
       const recipient = String(body.recipient || "").trim();
       const destChainId = Number(body.destChainId || 8453);
       const amountUsd = Number(body.amountUsd || 0);
-      if (!/^0x[a-fA-F0-9]{40}$/.test(recipient) || amountUsd < 2) {
-        return sendJson(res, 400, { ok: false, error: "Valid recipient address and amount >= $2 required." });
+      if (!/^0x[a-fA-F0-9]{40}$/.test(recipient) || amountUsd < 1) {
+        return sendJson(res, 400, { ok: false, error: "Valid recipient address and amount >= $1 required." });
       }
       const destUsdc =
         destChainId === 42161
@@ -2207,10 +2207,11 @@ asyncio.run(main())
         20_000
       );
       if (!parsed.ok) return sendJson(res, 400, parsed);
+      const lighterTransferFeeUsd = Number(p.usdcFee ?? 0) / 1e6;
       return sendJson(res, 200, {
         ...parsed,
         relayerFeeUsd: q?.fees?.relayer?.amountUsd || "0.03",
-        lighterFeeUsd: String(q?.fees?.gas?.amountUsd ?? "0.00"),
+        lighterFeeUsd: lighterTransferFeeUsd.toFixed(2),
         outAmountUsd: q?.details?.currencyOut?.amountFormatted || String(amountUsd),
         requestId: q?.steps?.[0]?.requestId || "",
       });

@@ -191,7 +191,7 @@ export async function withdrawUsdcFromHlViaRelay(
   amountUsd: number,
   destChain: "base" | "arbitrum" = "base"
 ): Promise<{ outAmountUsd: string; feeUsd: string; requestId: string }> {
-  if (amountUsd < 2) throw new Error("Minimum Relay withdrawal is $2 USDC.");
+  if (amountUsd < 1) throw new Error("Minimum Relay withdrawal is $1 USDC.");
   const destChainId = destChain === "base" ? 8453 : 42161;
   const quoteRes = await fetch("/api/relay-withdraw-quote", {
     method: "POST",
@@ -214,6 +214,14 @@ export async function withdrawUsdcFromHlViaRelay(
         const sign = data.sign;
         let signature: string;
         if (sign.signatureKind === "eip712" && sign.domain && sign.types && sign.value) {
+          // Ensure wallet active chain matches domain.chainId (e.g. chainId 1 for RelayNonceMapping)
+          if (provider && sign.domain.chainId) {
+            const targetHex = `0x${Number(sign.domain.chainId).toString(16)}`;
+            const curHex = String(await provider.request({ method: "eth_chainId" }).catch(() => "")).toLowerCase();
+            if (curHex && curHex !== targetHex.toLowerCase()) {
+              await provider.request({ method: "wallet_switchEthereumChain", params: [{ chainId: targetHex }] }).catch(() => {});
+            }
+          }
           if (provider) {
             const payload = JSON.stringify({
               types: {
@@ -262,13 +270,25 @@ export async function withdrawUsdcFromHlViaRelay(
           }
         }
       } else if (data.action && data.eip712Types && data.eip712PrimaryType) {
-        // Hyperliquid L1 user-signed usdSend action to Relay solver
-        const activeChainId = Number(
-          data.action.signatureChainId ||
-            (provider ? await provider.request({ method: "eth_chainId" }).catch(() => "0xa4b1") : "0xa4b1")
-        );
+        // Relay wraps Hyperliquid sendAsset fields inside data.action.parameters -> flatten to official HL SendAsset schema!
+        const rawAction = data.action;
+        const flatParams =
+          rawAction.parameters && typeof rawAction.parameters === "object"
+            ? { ...rawAction.parameters }
+            : { ...rawAction };
+        const actionType = String(rawAction.type || "sendAsset");
+
+        const activeChainHexRaw = provider
+          ? String(await provider.request({ method: "eth_chainId" }).catch(() => "0x1"))
+          : "0xa4b1";
+        const activeChainId = parseInt(activeChainHexRaw, 16) || 1;
         const chainHex = `0x${activeChainId.toString(16)}`;
-        const actionMsg = { ...data.action, signatureChainId: chainHex };
+
+        const hlAction = {
+          type: actionType,
+          signatureChainId: chainHex,
+          ...flatParams,
+        };
         const domain = {
           name: "HyperliquidSignTransaction",
           version: "1",
@@ -289,7 +309,7 @@ export async function withdrawUsdcFromHlViaRelay(
             },
             domain,
             primaryType: data.eip712PrimaryType,
-            message: actionMsg,
+            message: flatParams,
           });
           rawSig = (await provider.request({
             method: "eth_signTypedData_v4",
@@ -301,7 +321,7 @@ export async function withdrawUsdcFromHlViaRelay(
             domain,
             types: data.eip712Types,
             primaryType: data.eip712PrimaryType,
-            message: actionMsg,
+            message: flatParams,
           });
         }
         const sig = normalizeEcdsaSig(rawSig);
@@ -312,8 +332,8 @@ export async function withdrawUsdcFromHlViaRelay(
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            action: actionMsg,
-            nonce: data.nonce,
+            action: hlAction,
+            nonce: Number(data.nonce ?? flatParams.nonce),
             signature: { r, s, v },
           }),
         });
@@ -344,7 +364,7 @@ export async function withdrawUsdcFromLighterViaRelay(
   amountUsd: number,
   destChain: "base" | "arbitrum" = "base"
 ): Promise<{ txHash: string; outAmountUsd: string; relayerFeeUsd: string; lighterFeeUsd: string }> {
-  if (amountUsd < 2) throw new Error("Minimum Lighter Relay withdrawal is $2 USDC.");
+  if (amountUsd < 1) throw new Error("Minimum Lighter Relay withdrawal is $1 USDC.");
   const destChainId = destChain === "base" ? 8453 : 42161;
   const prepRes = await fetch("/api/lighter/prepare-withdraw", {
     method: "POST",

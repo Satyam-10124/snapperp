@@ -872,8 +872,8 @@ export default function WalletPlayView({
 
                 <p className="text-[11px] font-bold text-muted m-0 leading-snug">
                   {withdrawVenue === "hyperliquid"
-                    ? "Low-fee Relay exit: ~$0.02 total fee (98% cheaper than $1 native Arbitrum withdraw). Lands in ~10s."
-                    : "Low-fee Relay instant exit: ~$0.03 total fee ($0 Lighter L2 transfer fee, $0 L1 gas). Lands in ~10s."}
+                    ? "Low-fee Relay exit ($1 min): ~$0.02 total fee (98% cheaper than $1 native Arbitrum withdraw). Lands in ~10s."
+                    : "Relay instant exit ($1 min): ~$0.03 relayer fee ($0–$1 Lighter L2 transfer fee depending on account tier, $0 L1 gas). Lands in ~10s."}
                 </p>
 
                 <div className="flex gap-2 items-center">
@@ -883,7 +883,7 @@ export default function WalletPlayView({
                     </span>
                     <input
                       type="number"
-                      min={2}
+                      min={1}
                       step="any"
                       value={amountStr}
                       onChange={(e) => setAmountStr(e.target.value)}
@@ -891,7 +891,7 @@ export default function WalletPlayView({
                       placeholder="Withdraw USDC"
                     />
                   </div>
-                  {withdrawVenue === "hyperliquid" && hlAccount && hlAccount.withdrawable >= 2 && (
+                  {withdrawVenue === "hyperliquid" && hlAccount && hlAccount.withdrawable >= 1 && (
                     <button
                       type="button"
                       onClick={() => setAmountStr(hlAccount.withdrawable.toFixed(2))}
@@ -900,10 +900,17 @@ export default function WalletPlayView({
                       Max
                     </button>
                   )}
-                  {withdrawVenue === "lighter" && lighterAccount && lighterAccount.available >= 3 && (
+                  {withdrawVenue === "lighter" && lighterAccount && lighterAccount.available >= 1 && (
                     <button
                       type="button"
-                      onClick={() => setAmountStr(Math.max(2, lighterAccount.available - 1.05).toFixed(2))}
+                      onClick={() =>
+                        setAmountStr(
+                          (lighterAccount.available >= 2.05
+                            ? lighterAccount.available - 1.02
+                            : lighterAccount.available
+                          ).toFixed(2)
+                        )
+                      }
                       className="h-11 px-3 rounded-[14px] border-2 border-ink bg-lemon font-display font-bold text-xs press"
                     >
                       Max
@@ -913,7 +920,7 @@ export default function WalletPlayView({
 
                 <button
                   onClick={handleWithdraw}
-                  disabled={busyAction === "withdraw" || parsedAmount < 2}
+                  disabled={busyAction === "withdraw" || parsedAmount < 1}
                   className="h-12 rounded-[18px] bg-aqua sticker press font-display font-bold text-base inline-flex items-center justify-center gap-2"
                 >
                   <ArrowUpFromLine className="w-4 h-4" />
