@@ -132,6 +132,7 @@ export function App() {
   );
   const [kingAccount, setKingAccount] = useState<LiveLighterAccountState | null>(null);
   const [privyOriginAllowed, setPrivyOriginAllowed] = useState(false);
+  const [wcUri, setWcUri] = useState<string | null>(null);
 
   useEffect(() => {
     if (!PRIVY_APP_ID) return;
@@ -775,13 +776,18 @@ export function App() {
 
   async function handleSelectWalletConnect() {
     setBusyAction("connect");
-    // Close our sheet before WalletConnect's modal opens so iOS Safari never stacks two fixed modals
-    setConnectModalOpen(false);
+    setWcUri(null);
     try {
-      const sess = await connectWalletConnect();
+      const sess = await connectWalletConnect((uri) => {
+        setWcUri(uri);
+        setBusyAction(null);
+      });
+      setWcUri(null);
       await finalizeWalletConnect(sess);
     } catch (e: unknown) {
-      toast.error((e as Error)?.message || "WalletConnect cancelled");
+      setWcUri(null);
+      const msg = (e as Error)?.message || "WalletConnect cancelled";
+      if (!/cancel|reset/i.test(msg)) toast.error(msg);
     } finally {
       setBusyAction(null);
     }
@@ -2215,12 +2221,20 @@ export function App() {
 
         <WalletConnectModal
           open={connectModalOpen}
-          onClose={() => setConnectModalOpen(false)}
+          onClose={() => {
+            setWcUri(null);
+            setConnectModalOpen(false);
+          }}
           discoveredWallets={discoveredWallets}
           privyAvailable={HAS_PRIVY && privyOriginAllowed}
           privyReady={Boolean(privyControls?.ready)}
           privyAuthenticated={Boolean(privyControls?.authenticated)}
           busy={busyAction === "connect"}
+          wcUri={wcUri}
+          onCancelWc={() => {
+            setWcUri(null);
+            setBusyAction(null);
+          }}
           onPrivyLogin={() => {
             if (!privyControls?.ready) {
               toast("Instant login is still initializing — try again in a second or use WalletConnect.");

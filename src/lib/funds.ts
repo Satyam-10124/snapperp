@@ -396,6 +396,6 @@ export async function withdrawUsdcFromLighterViaRelay(
     txHash: String(commit.txHash || ""),
     outAmountUsd: String(prep.outAmountUsd || amountUsd.toFixed(2)),
     relayerFeeUsd: String(prep.relayerFeeUsd || "0.03"),
-    lighterFeeUsd: String(prep.lighterFeeUsd || "1.00"),
+    lighterFeeUsd: String(prep.lighterFeeUsd ?? "0.00"),
   };
 }

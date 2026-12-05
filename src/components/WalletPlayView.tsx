@@ -850,7 +850,7 @@ export default function WalletPlayView({
                     }`}
                   >
                     <div className="font-display font-bold text-sm">Lighter L2</div>
-                    <div className="text-[11px] font-extrabold text-ink">1-Tap Base/Arb (~10s)</div>
+                    <div className="text-[11px] font-extrabold text-long-ink">~$0.03 Relay fee (~10s)</div>
                   </button>
                 </div>
 
@@ -873,7 +873,7 @@ export default function WalletPlayView({
                 <p className="text-[11px] font-bold text-muted m-0 leading-snug">
                   {withdrawVenue === "hyperliquid"
                     ? "Low-fee Relay exit: ~$0.02 total fee (98% cheaper than $1 native Arbitrum withdraw). Lands in ~10s."
-                    : "Relay instant bridge (~$0.03 relayer + $1 Lighter L2 protocol transfer fee, 0 L1 ETH gas). For $0 protocol fee (~30m L1), use official Lighter bridge."}
+                    : "Low-fee Relay instant exit: ~$0.03 total fee ($0 Lighter L2 transfer fee, $0 L1 gas). Lands in ~10s."}
                 </p>
 
                 <div className="flex gap-2 items-center">

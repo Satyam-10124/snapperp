@@ -136,13 +136,16 @@ function resolveLighterPython() {
   return "python3";
 }
 
+const BROWSER_UA =
+  "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+
 async function getJson(url, opts = {}, timeoutMs = 7000) {
   const ctrl = new AbortController();
   const t = setTimeout(() => ctrl.abort(), timeoutMs);
   try {
     const r = await fetch(url, {
       ...opts,
-      headers: { "User-Agent": "SnapPerp-5Pillar/5.0", Accept: "application/json", ...(opts.headers || {}) },
+      headers: { "User-Agent": BROWSER_UA, Accept: "application/json", ...(opts.headers || {}) },
       signal: ctrl.signal,
     });
     if (!r.ok) return null;
@@ -1447,7 +1450,8 @@ async def main():
     if err:
         print(json.dumps({"ok": False, "error": f"Keygen failed: {err}"}))
         return
-    nonce_data = json.loads(urllib.request.urlopen(f"{BASE}/api/v1/nextNonce?account_index={acc_idx}&api_key_index={key_idx}", timeout=10).read())
+    nonce_req = urllib.request.Request(f"{BASE}/api/v1/nextNonce?account_index={acc_idx}&api_key_index={key_idx}", headers={"User-Agent": "Mozilla/5.0"})
+    nonce_data = json.loads(urllib.request.urlopen(nonce_req, timeout=10).read())
     nonce = int(nonce_data.get("nonce", 0))
     client = lighter.SignerClient(url=BASE, account_index=acc_idx, api_private_keys={key_idx: priv})
     try:
@@ -1506,7 +1510,11 @@ asyncio.run(main())
       });
       const sendRes = await fetch(`${LIGHTER_REST}/api/v1/sendTx`, {
         method: "POST",
-        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        headers: {
+          "Content-Type": "application/x-www-form-urlencoded",
+          "User-Agent": BROWSER_UA,
+          Accept: "application/json",
+        },
         body: form.toString(),
       });
       const sendJsonData = await sendRes.json().catch(() => ({}));
@@ -2033,7 +2041,8 @@ fee = int(os.environ["LT_FEE"])
 memo = os.environ["LT_MEMO"]
 
 async def main():
-    nonce_data = json.loads(urllib.request.urlopen(f"{BASE}/api/v1/nextNonce?account_index={acc_idx}&api_key_index={key_idx}", timeout=10).read())
+    nonce_req = urllib.request.Request(f"{BASE}/api/v1/nextNonce?account_index={acc_idx}&api_key_index={key_idx}", headers={"User-Agent": "Mozilla/5.0"})
+    nonce_data = json.loads(urllib.request.urlopen(nonce_req, timeout=10).read())
     nonce = int(nonce_data.get("nonce", 0))
     client = lighter.SignerClient(url=BASE, account_index=acc_idx, api_private_keys={key_idx: priv_key})
     try:
@@ -2067,7 +2076,7 @@ asyncio.run(main())
           LT_R_FROM: String(p.fromRouteType ?? 0),
           LT_R_TO: String(p.toRouteType ?? 0),
           LT_AMT: String(p.amount),
-          LT_FEE: String(p.usdcFee ?? 1000000),
+          LT_FEE: String(p.usdcFee ?? 0),
           LT_MEMO: String(p.memo),
         },
       });
@@ -2076,7 +2085,7 @@ asyncio.run(main())
       return sendJson(res, 200, {
         ...parsed,
         relayerFeeUsd: q?.fees?.relayer?.amountUsd || "0.03",
-        lighterFeeUsd: q?.fees?.gas?.amountUsd || "1.00",
+        lighterFeeUsd: String(q?.fees?.gas?.amountUsd ?? "0.00"),
         outAmountUsd: q?.details?.currencyOut?.amountFormatted || String(amountUsd),
         requestId: q?.steps?.[0]?.requestId || "",
       });

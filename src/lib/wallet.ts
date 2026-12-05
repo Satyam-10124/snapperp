@@ -171,12 +171,17 @@ export function clearPersistedWalletMeta(): void {
 /** Clears stuck WalletConnect v2 pairings & cached session metadata cleanly on mobile/desktop. */
 export function resetWalletCache(): void {
   clearPersistedWalletMeta();
-  wcProviderSingleton = null;
   try {
     const keysToDelete: string[] = [];
     for (let i = 0; i < localStorage.length; i++) {
       const k = localStorage.key(i);
-      if (k && (k.startsWith("wc@2:") || k.startsWith("W3M_") || k.startsWith("@w3m/"))) {
+      if (
+        k &&
+        (k.startsWith("wc@2:") ||
+          k.startsWith("snapperp_wc_") ||
+          k.startsWith("W3M_") ||
+          k.startsWith("@w3m/"))
+      ) {
         keysToDelete.push(k);
       }
     }
@@ -249,13 +254,17 @@ function detectLegacyWalletName(): string {
   return "Browser Wallet";
 }
 
+const WC_STORAGE_PREFIX = "snapperp_wc_v3";
+let wcInitPromise: Promise<any> | null = null;
+
 async function initFreshWalletConnectProvider(): Promise<any> {
   purgeStaleProjectCacheIfNeeded();
   bindWcVisibilityWakeup();
   const mod = await import("@walletconnect/ethereum-provider");
   const EthereumProvider = mod.EthereumProvider || (mod as any).default;
-  // Use optionalChains ONLY + explicit reliable RPC map + PNG icon so Zerion, MetaMask,
-  // Rabby, Phantom, Trust, Rainbow, and Coinbase pair cleanly in 1 tap on iOS & Android.
+  // Isolated customStoragePrefix prevents storage collision with Privy's internal WC Core.
+  // showQrModal: false replaces the deprecated @walletconnect/modal (which caused iOS Safari
+  // "No pending requests for pairing" races) with our own relay-committed Universal Link UI.
   const provider = await EthereumProvider.init({
     projectId: WC_PROJECT_ID,
     optionalChains: [1, 42161, 8453],
@@ -274,59 +283,102 @@ async function initFreshWalletConnectProvider(): Promise<any> {
       "wallet_addEthereumChain",
     ],
     optionalEvents: ["chainChanged", "accountsChanged"],
-    showQrModal: true,
-    qrModalOptions: {
-      themeMode: "light",
-      themeVariables: {
-        "--wcm-accent-color": "#0B2F2A",
-        "--wcm-background-color": "#F1ECFF",
-        "--wcm-z-index": "9999",
-      },
-    },
+    showQrModal: false,
+    customStoragePrefix: WC_STORAGE_PREFIX,
     metadata: {
       name: "SnapPerp",
       description: "0%-Fee Perp Trading Desk on Lighter & Hyperliquid",
       url: APP_URL,
       icons: [`${APP_URL}/favicon.png`],
     },
-  });
+  } as any);
   wcProviderSingleton = provider;
   return provider;
 }
 
 async function getOrInitWalletConnectProvider(): Promise<any> {
   if (wcProviderSingleton) return wcProviderSingleton;
-  return initFreshWalletConnectProvider();
+  if (!wcInitPromise) {
+    wcInitPromise = initFreshWalletConnectProvider().catch((e) => {
+      wcInitPromise = null;
+      throw e;
+    });
+  }
+  return wcInitPromise;
 }
 
-/** Connect via WalletConnect v2 with automatic stale-session recovery on mobile Safari/Chrome */
-export async function connectWalletConnect(): Promise<ConnectedWalletSession> {
-  // If previous singleton had no live session, rebuild cleanly so cancelled modals never wedge!
-  if (wcProviderSingleton && !wcProviderSingleton.session) {
-    wcProviderSingleton = null;
-  }
-  const wcProvider = await getOrInitWalletConnectProvider();
+async function cleanupInactivePairings(wcProvider: any): Promise<void> {
   try {
-    const accounts = (await wcProvider.enable()) as string[];
-    if (!accounts?.length) throw new Error("WalletConnect cancelled.");
-    const address = accounts[0] as Address;
-    persistSessionMeta({ connector: "walletconnect", walletName: "WalletConnect", address });
+    const pairing = wcProvider?.signer?.client?.core?.pairing;
+    if (!pairing?.getPairings) return;
+    const all = pairing.getPairings() || [];
+    for (const p of all) {
+      if (!p.active && p.topic) {
+        await pairing.disconnect({ topic: p.topic }).catch(() => {});
+      }
+    }
+  } catch {
+    // ignore
+  }
+}
+
+/**
+ * Connect via WalletConnect v2 using a relay-committed pairing URI (no deprecated WCM modal).
+ * Waits 350ms after display_uri so wc_sessionPropose is ACK'd in the relay mailbox before iOS
+ * Safari switches into Zerion/MetaMask/Phantom/Trust.
+ */
+export async function connectWalletConnect(
+  onUriReady?: (uri: string) => void
+): Promise<ConnectedWalletSession> {
+  const wcProvider = await getOrInitWalletConnectProvider();
+  resumeWalletConnectRelay();
+
+  // If already connected with a valid live session, return immediately
+  if (wcProvider.session && wcProvider.accounts?.length) {
+    const address = wcProvider.accounts[0] as Address;
+    const peerName = wcProvider.session?.peer?.metadata?.name || "WalletConnect";
+    persistSessionMeta({ connector: "walletconnect", walletName: peerName, address });
     return {
       address,
       walletClient: buildWalletClient(address, wcProvider),
       provider: wcProvider,
       connector: "walletconnect",
-      walletName: "WalletConnect",
+      walletName: peerName,
+    };
+  }
+
+  await cleanupInactivePairings(wcProvider);
+
+  const onDisplayUri = (uri: string) => {
+    // Wait 350ms after display_uri so the relay publish ACK completes before iOS suspends Safari
+    window.setTimeout(() => {
+      onUriReady?.(uri);
+    }, 350);
+  };
+
+  wcProvider.on?.("display_uri", onDisplayUri);
+  try {
+    const accounts = (await wcProvider.enable()) as string[];
+    if (!accounts?.length) throw new Error("WalletConnect cancelled.");
+    const address = accounts[0] as Address;
+    const peerName = wcProvider.session?.peer?.metadata?.name || "WalletConnect";
+    persistSessionMeta({ connector: "walletconnect", walletName: peerName, address });
+    return {
+      address,
+      walletClient: buildWalletClient(address, wcProvider),
+      provider: wcProvider,
+      connector: "walletconnect",
+      walletName: peerName,
     };
   } catch (err: any) {
-    // Cleanly reset wedged provider on cancel/expiry so next tap works immediately
-    wcProviderSingleton = null;
     const msg = String(err?.message || "");
     if (/expired|topic|proposal/i.test(msg)) {
-      resetWalletCache();
-      throw new Error("WalletConnect pairing expired — tap WalletConnect again for a fresh link.");
+      await cleanupInactivePairings(wcProvider);
+      throw new Error("Pairing expired — tap WalletConnect again for a fresh link.");
     }
     throw err;
+  } finally {
+    wcProvider.removeListener?.("display_uri", onDisplayUri);
   }
 }
 
