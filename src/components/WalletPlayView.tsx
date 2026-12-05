@@ -30,6 +30,7 @@ import {
 import type { LighterCredentials, LiveLighterAccountState } from "../lib/lighter";
 import type { UserChainBalances } from "../lib/funds";
 import Teddy from "./Teddy";
+import HoneyPots from "./HoneyPots";
 import { shortAddr, fmtPnl } from "./Bits";
 
 const UNLOCK_WINS = 3;
@@ -210,8 +211,24 @@ export default function WalletPlayView({
     return onWithdrawHlRelay(parsedAmount, withdrawChain);
   }
 
+  const practiceWinsCount = user?.paperStats?.wins ?? closedSnaps.filter((t) => t.mode === "PAPER" && t.pnlUsd > 0).length;
+
   return (
-    <div className="px-4 sm:px-5 lg:px-0 pb-28 lg:pb-8 flex flex-col items-center gap-3.5">
+    <div className="px-4 sm:px-5 lg:px-0 pb-28 lg:pb-8 flex flex-col items-center gap-3.5 pt-1">
+      {/* Visual 4-Pot Den + Practice-to-Funded Ladder (3 wins -> $5 Bonus, 5 wins -> Priority /king Seat) */}
+      <HoneyPots
+        user={user}
+        practiceWinsCount={practiceWinsCount}
+        hlUsd={hlAccount?.accountValue ?? 0}
+        lighterUsd={lighterAccount?.collateral ?? chainBalances?.lighterCollateral ?? 0}
+        walletUsd={(chainBalances?.baseUsdc ?? 0) + (chainBalances?.arbUsdc ?? 0)}
+        connected={Boolean(walletAddress)}
+        isSponsored={isSponsored}
+        onConnect={onOpenConnectModal}
+        onGoCards={onGoCards}
+        onOpenAccess={onOpenAccess}
+      />
+
       {/* Mode-Isolated Profile Card */}
       <div className="w-full bg-white rounded-[26px] sticker p-4 flex flex-col items-center gap-3 mt-1">
         <div className="flex items-center gap-3 w-full">

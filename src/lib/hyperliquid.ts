@@ -814,7 +814,8 @@ export async function ratchetRealStopToBreakeven(
       o.reduceOnly &&
       String(o.orderType || "").toLowerCase().includes("stop")
   );
-  const bePx = isLong ? pos.entryPx * 1.0008 : pos.entryPx * 0.9992;
+  // +0.14% buffer covers HL round-trip taker + builder fees (~0.086%) + spread (~0.02%) so BE+ closes strictly green!
+  const bePx = isLong ? pos.entryPx * 1.0014 : pos.entryPx * 0.9986;
   const trigStr = formatHlPrice(bePx, pxDecimals);
   const slipStr = formatHlPrice(isLong ? bePx * 0.993 : bePx * 1.007, pxDecimals);
   await exch.order({

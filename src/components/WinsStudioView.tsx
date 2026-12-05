@@ -77,8 +77,40 @@ export default function WinsStudioView({
   const headlinePnl = activeTrade.mode === "LIVE" && hasFees ? grossPnl : activeTrade.pnlUsd;
   const isWin = headlinePnl >= 0;
   const pnlText = fmtPnl(headlinePnl);
-  const shareUrl = `${APP_ORIGIN}/?snap=${encodeURIComponent(activeTrade.id)}&ref=${encodeURIComponent(refCode)}`;
-  const shareCopy = `${activeTrade.symbol} 3-DEX wall scalp · ${pnlText} (${activeTrade.rMultiple >= 0 ? "+" : ""}${activeTrade.rMultiple.toFixed(2)}R) on SnapPerp`;
+  const shareUrl = `${APP_ORIGIN}/?copy=${encodeURIComponent(`${activeTrade.symbol}-${activeTrade.side}-flagship`)}&snap=${encodeURIComponent(activeTrade.id)}&ref=${encodeURIComponent(refCode)}`;
+  const shareCopy = `${activeTrade.symbol}-PERP ${activeTrade.side} · ${pnlText} (${activeTrade.rMultiple >= 0 ? "+" : ""}${activeTrade.rMultiple.toFixed(2)}R) on SnapPerp — 1-tap copy setup:`;
+
+  async function postOnXWithImage() {
+    if (!cardRef.current) {
+      openUrl(`https://x.com/intent/post?text=${encodeURIComponent(`${shareCopy}\n${shareUrl}`)}`);
+      return;
+    }
+    setBusy(true);
+    let imageCopied = false;
+    try {
+      const dataUrl = await toPng(cardRef.current, { pixelRatio: 2, cacheBust: true });
+      const blob = await (await fetch(dataUrl)).blob();
+      if (typeof ClipboardItem !== "undefined" && navigator.clipboard?.write) {
+        await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
+        imageCopied = true;
+      } else {
+        const a = document.createElement("a");
+        a.href = dataUrl;
+        a.download = `snapperp-${activeTrade.symbol.toLowerCase()}-receipt.png`;
+        a.click();
+      }
+    } catch {
+      // Fallback: still open X intent cleanly
+    } finally {
+      setBusy(false);
+    }
+    toast.success(
+      imageCopied
+        ? "Receipt PNG copied to clipboard — press Cmd+V / Paste in your X post!"
+        : "Receipt PNG saved — attach it to your X post!"
+    );
+    openUrl(`https://x.com/intent/post?text=${encodeURIComponent(`${shareCopy}\n${shareUrl}`)}`);
+  }
 
   async function saveOrSharePng() {
     if (!cardRef.current) return;
@@ -258,15 +290,12 @@ export default function WinsStudioView({
       {/* Viral Share Buttons */}
       <div className="grid grid-cols-3 gap-2">
         <button
-          onClick={() =>
-            openUrl(
-              `https://x.com/intent/post?text=${encodeURIComponent(shareCopy)}&url=${encodeURIComponent(shareUrl)}`
-            )
-          }
+          onClick={() => void postOnXWithImage()}
+          disabled={busy}
           className="h-[46px] rounded-[18px] bg-lemon text-ink border-[2.5px] border-black font-extrabold text-sm press"
           style={{ boxShadow: "3px 3px 0 #97FCE4" }}
         >
-          Post on X
+          {busy ? "Copying…" : "Post on X"}
         </button>
         <button
           onClick={() =>

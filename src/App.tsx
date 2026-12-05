@@ -94,7 +94,8 @@ import TradingTablesView from "./components/TradingTablesView";
 import WalletConnectModal from "./components/WalletConnectModal";
 import PrivySyncBridge, { type PrivyBridgeControls } from "./components/PrivySyncBridge";
 import KingBonusView from "./components/KingBonusView";
-import { FreshSnaps, SnapMoment } from "./components/TedWorld";
+import { FreshSnaps, SnapMoment, TealHero, buildTedHeroStatus } from "./components/TedWorld";
+import Onboarding, { needsOnboarding } from "./components/Onboarding";
 import {
   closeKingSponsoredPosition,
   executeKingSponsoredScalp,
@@ -151,6 +152,8 @@ export function App() {
   const [lighterWsLive, setLighterWsLive] = useState<boolean>(false);
   const [lighterMarks, setLighterMarks] = useState<Record<string, LighterMarkTick>>({});
   const [snapMoment, setSnapMoment] = useState<{ symbol: string; side: "LONG" | "SHORT"; real: boolean } | null>(null);
+  const [showOnboarding, setShowOnboarding] = useState<boolean>(() => !initialRoute && needsOnboarding());
+  const [sharedCopyNote, setSharedCopyNote] = useState<string | null>(null);
   const [autoBeEnabled, setAutoBeEnabled] = useState<boolean>(() => {
     try {
       const saved = localStorage.getItem("snapperp_auto_be_v1");
@@ -469,7 +472,33 @@ export function App() {
         refCode = localStorage.getItem("snapperp_ref_by");
       }
       const snapParam = qs.get("snap");
-      if (snapParam) {
+      const copyParam = qs.get("copy");
+      if (copyParam) {
+        const parts = copyParam.split("-");
+        const sym = String(parts[0] || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+        const sideHint = String(parts[1] || "").toUpperCase();
+        const vHint = String(parts[2] || "flagship").toLowerCase() as PlaybookVariantId;
+        const validVariants: PlaybookVariantId[] = [
+          "flagship",
+          "micro",
+          "split",
+          "runner",
+          "safe2x",
+          "sniper",
+          "probe",
+          "fade",
+        ];
+        if (sym) {
+          setSelectedSymbol(sym);
+          if (validVariants.includes(vHint)) setVariantId(vHint);
+          setShowOnboarding(false);
+          setTab("cards");
+          setSharedCopyNote(
+            `Loaded shared ${sym} ${sideHint || ""} (${validVariants.includes(vHint) ? vHint : "flagship"})${refCode ? ` via ${refCode}` : ""} — review Stop/Target & tap Snap.`
+          );
+        }
+      }
+      if (snapParam && !copyParam) {
         fetchPublicSnap(snapParam).then((found) => {
           if (found) {
             setSharedSnap(found);
@@ -1790,6 +1819,38 @@ export function App() {
             {(tab === "cards" || tab === "tables") && (
               <>
                 <div className={tab === "tables" ? "hidden lg:block" : "block"}>
+                  <TealHero
+                    {...buildTedHeroStatus({
+                      markets,
+                      openPositionLabel:
+                        mode === "LIVE"
+                          ? liveLtOpens[0]
+                            ? `${liveLtOpens[0].symbol} ${liveLtOpens[0].side}`
+                            : hlAccount?.positions[0]
+                              ? `${hlAccount.positions[0].coin} ${hlAccount.positions[0].side}`
+                              : null
+                          : paperOpens[0]
+                            ? `${paperOpens[0].symbol} ${paperOpens[0].side}`
+                            : null,
+                      openPositionPnl:
+                        mode === "LIVE"
+                          ? liveLtOpens[0]?.uPnL ?? hlAccount?.positions[0]?.uPnL ?? 0
+                          : paperOpens[0]
+                            ? ((paperOpens[0].side === "LONG"
+                                ? (mids[paperOpens[0].symbol] || paperOpens[0].entryPx) - paperOpens[0].entryPx
+                                : paperOpens[0].entryPx - (mids[paperOpens[0].symbol] || paperOpens[0].entryPx)) *
+                              paperOpens[0].size)
+                            : 0,
+                      handle: dbUser?.handle,
+                    })}
+                    winsToday={
+                      dbUser?.paperStats?.wins ??
+                      closedSnaps.filter((s) => s.mode === "PAPER" && s.pnlUsd > 0).length
+                    }
+                    goal={3}
+                    onJar={() => setTab("wallet")}
+                  />
+
                   <FreshSnaps
                     snaps={recentGlobalSnaps}
                     me={dbUser?.handle}
@@ -1849,6 +1910,12 @@ export function App() {
                     mode={mode}
                     isSponsored={isSponsored}
                     sponsoredLabel={kingSession?.slot.label}
+                    userRefCode={dbUser?.refCode || "SNAPPERP"}
+                    sharedCopyNote={sharedCopyNote}
+                    onClearSharedCopy={() => {
+                      setSharedCopyNote(null);
+                      if (window.location.search.includes("copy=")) window.history.replaceState({}, "", "/");
+                    }}
                     liveVenue={isSponsored ? "lighter" : liveVenue}
                     lighterAvailable={effectiveLighterAccount?.available ?? chainBalances?.lighterAvailable ?? 0}
                     hasLighterKey={isSponsored || Boolean(lighterCreds)}
@@ -1903,6 +1970,7 @@ export function App() {
               <LiveGuardView
                 mode={mode}
                 paperPositions={paperOpens}
+                openLiveSnaps={openSnaps.filter((s) => s.mode === "LIVE")}
                 hlAccount={isSponsored ? null : hlAccount}
                 lighterAccount={effectiveLighterAccount}
                 mids={mids}
@@ -2119,6 +2187,13 @@ export function App() {
           onSelectInjected={handleSelectInjected}
           onSelectWalletConnect={handleSelectWalletConnect}
         />
+
+        {showOnboarding && (
+          <Onboarding
+            onDone={() => setShowOnboarding(false)}
+            onConnectWallet={() => setConnectModalOpen(true)}
+          />
+        )}
 
         <SnapMoment moment={snapMoment} onDone={() => setSnapMoment(null)} />
 

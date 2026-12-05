@@ -46,6 +46,7 @@ function buildRungs(entry: number, sl: number, tp: number, isLong: boolean): Run
 export default function LiveGuardView({
   mode,
   paperPositions,
+  openLiveSnaps = [],
   hlAccount,
   lighterAccount,
   mids,
@@ -66,6 +67,7 @@ export default function LiveGuardView({
 }: {
   mode: "PAPER" | "LIVE";
   paperPositions: DbSnapRecord[];
+  openLiveSnaps?: DbSnapRecord[];
   hlAccount: LiveHlAccountState | null;
   lighterAccount: LiveLighterAccountState | null;
   mids: Record<string, number>;
@@ -286,8 +288,9 @@ export default function LiveGuardView({
               ? (isLong ? closeExecPx - pos.avgEntry : pos.avgEntry - closeExecPx) * pos.size
               : upnl;
           const pxDec = pxDecimalsMap[pos.symbol] ?? 2;
-          const slApprox = isLong ? pos.avgEntry * 0.992 : pos.avgEntry * 1.008;
-          const tpApprox = isLong ? pos.avgEntry * 1.016 : pos.avgEntry * 0.984;
+          const matchSnap = openLiveSnaps.find((s) => s.symbol === pos.symbol && s.venue === "lighter");
+          const slApprox = matchSnap?.slPx || (isLong ? pos.avgEntry * 0.992 : pos.avgEntry * 1.008);
+          const tpApprox = matchSnap?.tpPx || (isLong ? pos.avgEntry * 1.016 : pos.avgEntry * 0.984);
 
           return (
             <div key={`lt-${pos.symbol}`} className="flex flex-col gap-3">
@@ -373,8 +376,9 @@ export default function LiveGuardView({
           const spreadEst = Math.abs(pos.size * (mid || pos.entryPx)) * 0.0002;
           const netCloseEst = upnl - closeFeeEst - spreadEst;
           const pxDec = pxDecimalsMap[pos.coin] ?? 2;
-          const slApprox = isLong ? pos.entryPx * 0.992 : pos.entryPx * 1.008;
-          const tpApprox = isLong ? pos.entryPx * 1.016 : pos.entryPx * 0.984;
+          const matchSnap = openLiveSnaps.find((s) => s.symbol === pos.coin && s.venue !== "lighter");
+          const slApprox = matchSnap?.slPx || (isLong ? pos.entryPx * 0.992 : pos.entryPx * 1.008);
+          const tpApprox = matchSnap?.tpPx || (isLong ? pos.entryPx * 1.016 : pos.entryPx * 0.984);
 
           return (
             <div key={pos.coin} className="flex flex-col gap-3">

@@ -12,7 +12,9 @@ import {
   X,
   Layers,
   Lock,
+  Share2,
 } from "lucide-react";
+import { toast } from "sonner";
 import {
   buildAssetPlaybookVariants,
   buildScalpPlan,
@@ -69,6 +71,9 @@ export default function SwipeCardDeck({
   mode,
   isSponsored = false,
   sponsoredLabel,
+  userRefCode = "SNAPPERP",
+  sharedCopyNote,
+  onClearSharedCopy,
   liveVenue,
   lighterAvailable,
   hasLighterKey,
@@ -93,6 +98,9 @@ export default function SwipeCardDeck({
   mode: "PAPER" | "LIVE";
   isSponsored?: boolean;
   sponsoredLabel?: string;
+  userRefCode?: string;
+  sharedCopyNote?: string | null;
+  onClearSharedCopy?: () => void;
   liveVenue: "lighter" | "hyperliquid";
   lighterAvailable: number;
   hasLighterKey: boolean;
@@ -263,6 +271,22 @@ export default function SwipeCardDeck({
 
   return (
     <div className="px-4 sm:px-5 lg:px-0">
+      {sharedCopyNote && (
+        <div className="mt-1.5 mb-1 bg-aqua rounded-[16px] border-2 border-ink px-3 py-2 flex items-center justify-between gap-2 text-[11.5px] font-black text-ink shadow-[2px_2px_0_#16122b]">
+          <span className="truncate">{sharedCopyNote}</span>
+          {onClearSharedCopy && (
+            <button
+              type="button"
+              onClick={onClearSharedCopy}
+              className="shrink-0 w-5 h-5 rounded-full bg-white border border-ink flex items-center justify-center"
+              aria-label="Dismiss shared setup note"
+            >
+              <X className="w-3 h-3" />
+            </button>
+          )}
+        </div>
+      )}
+
       {/* Collapsible 3-Step Plain-English Guide so First-Time Users Understand SnapPerp in 5 Seconds */}
       {showGuide && (
         <div className="mt-1.5 mb-1 bg-white rounded-[18px] border-2 border-ink px-3 py-2.5 shadow-[2px_2px_0_#16122b]">
@@ -438,6 +462,25 @@ export default function SwipeCardDeck({
               </div>
 
               <div className="flex items-center gap-1 shrink-0">
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    const origin =
+                      (import.meta.env.VITE_APP_URL as string | undefined) || window.location.origin;
+                    const copyLink = `${origin}/?copy=${encodeURIComponent(
+                      `${market.symbol}-${plan.market.side}-${variantId}`
+                    )}&ref=${encodeURIComponent(userRefCode)}`;
+                    navigator.clipboard
+                      ?.writeText(copyLink)
+                      .then(() => toast.success(`Copied 1-tap ${market.symbol} ${plan.market.side} setup link!`))
+                      .catch(() => toast(copyLink));
+                  }}
+                  title="Copy 1-tap shareable trade link"
+                  className="w-8 h-8 rounded-full border-2 border-ink flex items-center justify-center press bg-ground hover:bg-lemon"
+                >
+                  <Share2 className="w-3.5 h-3.5" />
+                </button>
                 <button
                   type="button"
                   onClick={(e) => {
