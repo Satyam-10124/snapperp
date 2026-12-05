@@ -738,7 +738,7 @@ export function App() {
     }
     setBusyAction("deposit");
     try {
-      const { txHash, feeUsd } = await depositUsdcToLighterViaRelay(
+      const { txHash, feeUsd, isNewAccount } = await depositUsdcToLighterViaRelay(
         walletSession.provider,
         walletAddress,
         originChain,
@@ -747,7 +747,9 @@ export function App() {
       );
       playSfx("win", sfxOn);
       toast.success(
-        `Deposited $${amountUsd} → ${destination === "lighter" ? "Lighter" : "Hyperliquid"} (~$${feeUsd} fee) · tx ${txHash.slice(0, 8)}…`
+        isNewAccount
+          ? `✨ Sent $${amountUsd} via Lighter CCTP ($0 fee)! Auto-creating your free Lighter L2 account (~2–5 min) · tx ${txHash.slice(0, 8)}…`
+          : `Deposited $${amountUsd} → ${destination === "lighter" ? "Lighter" : "Hyperliquid"} (~$${feeUsd} fee) · tx ${txHash.slice(0, 8)}…`
       );
       setTimeout(() => refreshAccountAndChains(walletAddress), 5000);
     } catch (e: unknown) {

@@ -686,20 +686,28 @@ export default function WalletPlayView({
                   </button>
                 </div>
 
-                <div className="flex items-center gap-2 text-xs font-extrabold">
-                  <span className="text-muted">From:</span>
-                  {(["base", "arbitrum"] as const).map((c) => (
-                    <button
-                      key={c}
-                      onClick={() => setSourceChain(c)}
-                      className={`px-3 py-1.5 rounded-full border-2 capitalize ${
-                        sourceChain === c ? "bg-lilac border-ink text-ink" : "bg-white border-ink/20 text-muted"
-                      }`}
-                    >
-                      {c} USDC
-                    </button>
-                  ))}
+                <div className="flex items-center justify-between gap-2 text-xs font-extrabold">
+                  <div className="flex items-center gap-2">
+                    <span className="text-muted">From:</span>
+                    {(["base", "arbitrum"] as const).map((c) => (
+                      <button
+                        key={c}
+                        onClick={() => setSourceChain(c)}
+                        className={`px-3 py-1.5 rounded-full border-2 capitalize ${
+                          sourceChain === c ? "bg-lilac border-ink text-ink" : "bg-white border-ink/20 text-muted"
+                        }`}
+                      >
+                        {c} USDC
+                      </button>
+                    ))}
+                  </div>
                 </div>
+
+                {destVenue === "lighter" && !lighterAccount?.found && (
+                  <div className="bg-long-tint/70 rounded-xl border-2 border-ink px-3 py-1.5 text-[11px] font-extrabold text-long-ink">
+                    ✨ First Lighter deposit auto-creates your free L2 account right here (no leaving SnapPerp · $5 min · $0 bridge fee)!
+                  </div>
+                )}
 
                 <div className="flex gap-2 items-center">
                   <div className="relative flex-1">
@@ -708,7 +716,7 @@ export default function WalletPlayView({
                     </span>
                     <input
                       type="number"
-                      min={2}
+                      min={destVenue === "lighter" && !lighterAccount?.found ? 5 : 2}
                       step="any"
                       value={amountStr}
                       onChange={(e) => setAmountStr(e.target.value)}
@@ -716,7 +724,7 @@ export default function WalletPlayView({
                       placeholder="Amount USDC"
                     />
                   </div>
-                  {[4, 10, 25, 100].map((v) => (
+                  {(destVenue === "lighter" && !lighterAccount?.found ? [5, 10, 25, 100] : [4, 10, 25, 100]).map((v) => (
                     <button
                       key={v}
                       onClick={() => setAmountStr(String(v))}

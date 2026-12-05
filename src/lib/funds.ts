@@ -131,7 +131,7 @@ export async function depositUsdcToLighterViaRelay(
   originChain: "base" | "arbitrum",
   amountUsd: number,
   destination: "lighter" | "hyperliquid" = "lighter"
-): Promise<{ txHash: string; feeUsd: string }> {
+): Promise<{ txHash: string; feeUsd: string; isNewAccount?: boolean }> {
   if (amountUsd < 2) throw new Error("Minimum bridge deposit is $2 USDC.");
   const originChainId = originChain === "base" ? 8453 : 42161;
   const chainHex = originChain === "base" ? "0x2105" : "0xa4b1";
@@ -168,5 +168,5 @@ export async function depositUsdcToLighterViaRelay(
     }
   }
   if (!lastHash) throw new Error("No executable bridge step returned — try Official Lighter Bridge.");
-  return { txHash: lastHash, feeUsd: String(feeUsd) };
+  return { txHash: lastHash, feeUsd: String(feeUsd), isNewAccount: Boolean(quote?.isNewAccount) };
 }

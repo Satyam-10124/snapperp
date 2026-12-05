@@ -1188,7 +1188,7 @@ asyncio.run(main())
       const destination = String(body.destination || "lighter");
       const originChainId = Number(body.originChainId || 8453);
       const amountUsd = Number(body.amountUsd || 0);
-      if (!/^0x[a-fA-F0-9]{40}$/.test(user) || amountUsd < 2 || amountUsd > 100000) {
+      if (!/^0x[a-fA-F0-9]{40}$/.test(user) || amountUsd < 2 || amountUsd > 1_000_000) {
         return sendJson(res, 400, { error: "Enter a valid wallet address and deposit amount (>= $2 USDC)." });
       }
 
@@ -1214,9 +1214,55 @@ asyncio.run(main())
         const ltAccRes = await getJson(`${LIGHTER_REST}/api/v1/account?by=l1_address&value=${user}`);
         const accIdx = ltAccRes?.accounts?.[0]?.index;
         if (accIdx == null) {
-          return sendJson(res, 400, {
-            error:
-              "No Lighter L2 account found for this wallet yet. Click 'Open official Lighter app' once to activate your free L2 account, then bridge here for ~$0.02!",
+          // ZERO-FRICTION FIRST-TIME LIGHTER ACCOUNT AUTO-CREATION via official Lighter CCTP Intent Address!
+          if (amountUsd < 5) {
+            return sendJson(res, 400, {
+              error:
+                "First-time Lighter L2 activation via Base/Arbitrum requires >= $5 USDC (Lighter CCTP min). Enter $5+ to auto-create your free Lighter account right here, OR pick Hyperliquid to bridge $2–$4 instantly!",
+            });
+          }
+          const intentForm = new URLSearchParams({
+            chain_id: String(originChainId),
+            from_addr: user,
+            amount: amountBaseUnits,
+            is_external_deposit: "false",
+          });
+          const intentRes = await fetch(`${LIGHTER_REST}/api/v1/createIntentAddress`, {
+            method: "POST",
+            headers: { "Content-Type": "application/x-www-form-urlencoded" },
+            body: intentForm.toString(),
+          });
+          const intentJson = await intentRes.json().catch(() => ({}));
+          const intentAddr = String(intentJson?.intent_address || "");
+          if (!intentRes.ok || !/^0x[a-fA-F0-9]{40}$/.test(intentAddr)) {
+            return sendJson(res, 400, {
+              error: intentJson?.message || "Could not create Lighter CCTP intent address right now. Please try again.",
+            });
+          }
+          // Standard ERC-20 transfer(address intentAddr, uint256 amountBaseUnits)
+          const calldata =
+            "0xa9059cbb" +
+            intentAddr.slice(2).toLowerCase().padStart(64, "0") +
+            BigInt(amountBaseUnits).toString(16).padStart(64, "0");
+          return sendJson(res, 200, {
+            route: "lighter_cctp_intent",
+            isNewAccount: true,
+            intentAddress: intentAddr,
+            fees: { relayer: { amountUsd: "0.00" } },
+            steps: [
+              {
+                id: "deposit",
+                items: [
+                  {
+                    data: {
+                      to: originUsdc,
+                      data: calldata,
+                      value: "0x0",
+                    },
+                  },
+                ],
+              },
+            ],
           });
         }
         quotePayload = {
