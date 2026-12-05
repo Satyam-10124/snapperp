@@ -67,6 +67,10 @@ for (const sql of [
   "ALTER TABLE snaps ADD COLUMN gross_pnl_usd REAL NOT NULL DEFAULT 0",
   "ALTER TABLE snaps ADD COLUMN fee_usd REAL NOT NULL DEFAULT 0",
   "ALTER TABLE snaps ADD COLUMN venue TEXT NOT NULL DEFAULT 'hyperliquid'",
+  // Trust layer: a token was issued for this user (guest ids then need that token), server-verified results
+  "ALTER TABLE users ADD COLUMN token_issued INTEGER NOT NULL DEFAULT 0",
+  "ALTER TABLE snaps ADD COLUMN verified INTEGER NOT NULL DEFAULT 0",
+  "ALTER TABLE snaps ADD COLUMN lt_realized_open REAL",
 ]) {
   try {
     db.exec(sql);
@@ -200,6 +204,7 @@ function formatSnapRow(row) {
     vibeTag: row.vibe_tag || "",
     reason: row.reason || null,
     txHash: row.tx_hash || null,
+    verified: Boolean(row.verified),
     openedAt: Number(row.opened_at),
     closedAt: row.closed_at != null ? Number(row.closed_at) : null,
   };
@@ -231,6 +236,24 @@ export function getUserWithSnaps(userId) {
   };
 }
 
+export function getUserRow(userId) {
+  return db.prepare("SELECT * FROM users WHERE id = ?").get(userId) || null;
+}
+
+export function markTokenIssued(userId) {
+  db.prepare("UPDATE users SET token_issued = 1 WHERE id = ?").run(userId);
+}
+
+export function getOwnedSnap(snapId, userId) {
+  const row = db.prepare("SELECT * FROM snaps WHERE id = ? AND user_id = ?").get(snapId, userId);
+  if (!row) throw new Error("Snap not found");
+  return row;
+}
+
+/**
+ * Session upsert. The server calls this ONLY with a wallet address it has verified (signature)
+ * and a guest id it has verified (token, or a legacy guest that never received one).
+ */
 export function upsertSession({ walletAddress, guestId, referredBy }) {
   const now = Date.now();
   const cleanWallet =
@@ -321,15 +344,13 @@ export function resetUserPaper(userId) {
   return getUserWithSnaps(userId);
 }
 
-export function createSnap(userId, payload) {
+export function createSnap(userId, payload, extra = {}) {
   const uRow = db.prepare("SELECT * FROM users WHERE id = ?").get(userId);
   if (!uRow) throw new Error("User session not found");
 
   const now = Date.now();
-  const id =
-    payload.id && /^[A-Za-z0-9_-]{4,40}$/.test(String(payload.id))
-      ? String(payload.id)
-      : `SP-${now.toString(36).toUpperCase()}${Math.random().toString(36).slice(2, 5).toUpperCase()}`;
+  // Ids are always server-generated: a client-chosen id could overwrite someone else's snap.
+  const id = `SP-${now.toString(36).toUpperCase()}${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
 
   const symbol = String(payload.symbol || "BTC").toUpperCase().slice(0, 12);
   const side = payload.side === "SHORT" ? "SHORT" : "LONG";
@@ -350,12 +371,24 @@ export function createSnap(userId, payload) {
   const vibeTag = String(payload.vibeTag || "").slice(0, 60);
   const txHash = payload.txHash ? String(payload.txHash).slice(0, 120) : null;
 
+  if (mode === "LIVE" && !uRow.wallet_address) throw new Error("Sign in with your wallet to record real trades");
+  if (!(entryPx > 0 && size > 0 && slPx > 0 && tpPx > 0)) throw new Error("Invalid prices or size");
+  const okSides = side === "LONG" ? slPx < entryPx && tpPx > entryPx : slPx > entryPx && tpPx < entryPx;
+  if (!okSides) throw new Error("Invalid stop/target: stop must be on the losing side, target on the winning side");
+  if (mode === "PAPER") {
+    if (riskUsd > 50) throw new Error("Practice risk must be $50 or less");
+    const openPaper = Number(
+      db.prepare("SELECT COUNT(*) AS c FROM snaps WHERE user_id = ? AND mode = 'PAPER' AND status = 'OPEN'").get(userId)?.c || 0
+    );
+    if (openPaper >= 3) throw new Error("Ted can guard up to 3 practice snaps at once");
+  }
+
   db.prepare(
-    `INSERT OR REPLACE INTO snaps (
+    `INSERT INTO snaps (
       id, user_id, symbol, side, mode, venue, status, size, notional_usd,
       entry_px, sl_px, tp_px, be_trigger_px, be_locked, risk_usd,
-      vibe_tag, tx_hash, opened_at
-    ) VALUES (?, ?, ?, ?, ?, ?, 'OPEN', ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?)`
+      vibe_tag, tx_hash, opened_at, lt_realized_open
+    ) VALUES (?, ?, ?, ?, ?, ?, 'OPEN', ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?)`
   ).run(
     id,
     userId,
@@ -372,7 +405,8 @@ export function createSnap(userId, payload) {
     riskUsd,
     vibeTag,
     txHash,
-    now
+    now,
+    extra.ltRealizedOpen ?? null
   );
 
   db.prepare(
@@ -385,11 +419,12 @@ export function createSnap(userId, payload) {
   };
 }
 
-export function lockSnapBe(snapId, newSlPx) {
-  const sRow = db.prepare("SELECT * FROM snaps WHERE id = ? AND status = 'OPEN'").get(snapId);
+export function lockSnapBe(snapId, userId, newSlPx) {
+  const sRow = db.prepare("SELECT * FROM snaps WHERE id = ? AND user_id = ? AND status = 'OPEN'").get(snapId, userId);
   if (!sRow) throw new Error("Open snap not found");
+  // Practice stops are always computed here; real (Lighter) stops come from the exchange order the user placed.
   const computedSl =
-    Number(newSlPx) > 0
+    sRow.mode === "LIVE" && Number(newSlPx) > 0
       ? Number(newSlPx)
       : Number((sRow.side === "LONG" ? sRow.entry_px * 1.0008 : sRow.entry_px * 0.9992).toPrecision(5));
 
@@ -400,11 +435,13 @@ export function lockSnapBe(snapId, newSlPx) {
   };
 }
 
-export function closeSnap(
-  snapId,
-  { exitPx, entryPxOverride = null, reason = "MANUAL", pnlUsdOverride = null, grossPnlUsd = null, feeUsd = 0 }
-) {
-  const sRow = db.prepare("SELECT * FROM snaps WHERE id = ?").get(snapId);
+/**
+ * Close a snap with a settlement computed by the SERVER (never by the browser).
+ * settlement: { entryPx?, exitPx, grossPnlUsd?, feeUsd?, netPnlUsd?, verified, reason }
+ * When grossPnlUsd is absent, PnL is (exit - entry) * size, used for practice trades priced at the server mid.
+ */
+export function closeSnap(snapId, userId, settlement) {
+  const sRow = db.prepare("SELECT * FROM snaps WHERE id = ? AND user_id = ?").get(snapId, userId);
   if (!sRow) throw new Error("Snap not found");
   if (sRow.status === "CLOSED") {
     return {
@@ -414,26 +451,19 @@ export function closeSnap(
   }
 
   const uRow = db.prepare("SELECT * FROM users WHERE id = ?").get(sRow.user_id);
-  const effectiveEntry = Number(entryPxOverride) > 0 ? Number(entryPxOverride) : Number(sRow.entry_px);
-  const cleanExit = Number(exitPx) > 0 ? Number(exitPx) : effectiveEntry;
-  const cleanFee = Number.isFinite(Number(feeUsd)) ? Number(Number(feeUsd).toFixed(4)) : 0;
-
-  const computedGross =
-    grossPnlUsd != null && Number.isFinite(Number(grossPnlUsd))
-      ? Number(Number(grossPnlUsd).toFixed(4))
-      : pnlUsdOverride != null && Number.isFinite(Number(pnlUsdOverride))
-        ? Number((Number(pnlUsdOverride) + cleanFee).toFixed(4))
-        : Number(
-            (
-              (sRow.side === "LONG" ? cleanExit - effectiveEntry : effectiveEntry - cleanExit) *
-              Number(sRow.size)
-            ).toFixed(4)
-          );
-
-  const pnlUsd =
-    pnlUsdOverride != null && Number.isFinite(Number(pnlUsdOverride))
-      ? Number(Number(pnlUsdOverride).toFixed(4))
-      : Number((computedGross - cleanFee).toFixed(4));
+  const reason = settlement.reason || "MANUAL";
+  const effectiveEntry = Number(settlement.entryPx) > 0 ? Number(settlement.entryPx) : Number(sRow.entry_px);
+  const cleanExit = Number(settlement.exitPx) > 0 ? Number(settlement.exitPx) : effectiveEntry;
+  const cleanFee = Number.isFinite(Number(settlement.feeUsd)) ? Number(Number(settlement.feeUsd).toFixed(4)) : 0;
+  const computedGross = Number.isFinite(Number(settlement.grossPnlUsd)) && settlement.grossPnlUsd != null
+    ? Number(Number(settlement.grossPnlUsd).toFixed(4))
+    : Number(
+        ((sRow.side === "LONG" ? cleanExit - effectiveEntry : effectiveEntry - cleanExit) * Number(sRow.size)).toFixed(4)
+      );
+  const pnlUsd = Number.isFinite(Number(settlement.netPnlUsd)) && settlement.netPnlUsd != null
+    ? Number(Number(settlement.netPnlUsd).toFixed(4))
+    : Number((computedGross - cleanFee).toFixed(4));
+  const verified = settlement.verified ? 1 : 0;
 
   const isWin = pnlUsd > 0;
   const rMultiple = Number((pnlUsd / Math.max(0.05, Number(sRow.risk_usd))).toFixed(2));
@@ -445,9 +475,9 @@ export function closeSnap(
 
   db.prepare(
     `UPDATE snaps
-     SET status = 'CLOSED', entry_px = ?, exit_px = ?, pnl_usd = ?, gross_pnl_usd = ?, fee_usd = ?, r_multiple = ?, reason = ?, closed_at = ?
+     SET status = 'CLOSED', entry_px = ?, exit_px = ?, pnl_usd = ?, gross_pnl_usd = ?, fee_usd = ?, r_multiple = ?, reason = ?, closed_at = ?, verified = ?
      WHERE id = ?`
-  ).run(effectiveEntry, cleanExit, pnlUsd, computedGross, cleanFee, rMultiple, cleanReason, now, snapId);
+  ).run(effectiveEntry, cleanExit, pnlUsd, computedGross, cleanFee, rMultiple, cleanReason, now, verified, snapId);
 
   const nextCash =
     sRow.mode === "PAPER" ? Number((Number(uRow.paper_cash ?? 1000) + pnlUsd).toFixed(2)) : Number(uRow.paper_cash ?? 1000);
@@ -533,11 +563,15 @@ export function getLeaderboard(limit = 25, mode = null) {
         COALESCE(SUM(CASE WHEN s.status='CLOSED' THEN s.pnl_usd ELSE 0 END), 0) AS mode_pnl_usd,
         COALESCE(SUM(CASE WHEN s.status='CLOSED' AND s.pnl_usd > 0 THEN 1 ELSE 0 END), 0) AS mode_wins,
         COALESCE(SUM(CASE WHEN s.status='CLOSED' AND s.pnl_usd <= 0 THEN 1 ELSE 0 END), 0) AS mode_losses,
+        AVG(CASE WHEN s.status='CLOSED' THEN s.r_multiple END) AS avg_r,
         (SELECT COUNT(*) FROM users r WHERE r.referred_by = u.ref_code) AS ref_count
        FROM users u
-       JOIN snaps s ON s.user_id = u.id AND s.mode = ?
+       JOIN snaps s ON s.user_id = u.id AND s.mode = ? AND (s.mode = 'PAPER' OR s.status = 'OPEN' OR s.verified = 1)
        GROUP BY u.id
-       ORDER BY mode_pnl_usd DESC, mode_volume_usd DESC, u.xp DESC
+       ORDER BY
+         CASE WHEN SUM(CASE WHEN s.status='CLOSED' THEN 1 ELSE 0 END) >= 5 THEN 0 ELSE 1 END,
+         AVG(CASE WHEN s.status='CLOSED' THEN s.r_multiple END) DESC,
+         mode_pnl_usd DESC, u.xp DESC
        LIMIT ?`
     )
     .all(cleanMode, lim);
@@ -549,7 +583,7 @@ export function getLeaderboard(limit = 25, mode = null) {
          COUNT(*) AS total_snaps,
          COALESCE(SUM(notional_usd), 0) AS total_volume_usd,
          COALESCE(SUM(CASE WHEN status = 'CLOSED' AND pnl_usd > 0 THEN 1 ELSE 0 END), 0) AS total_wins
-       FROM snaps WHERE mode = ?`
+       FROM snaps WHERE mode = ? AND (mode = 'PAPER' OR status = 'OPEN' OR verified = 1)`
     )
     .get(cleanMode);
 
@@ -581,6 +615,7 @@ export function getLeaderboard(limit = 25, mode = null) {
         totalVolumeUsd: Number(Number(r.mode_volume_usd || 0).toFixed(2)),
         totalPnlUsd: Number(Number(r.mode_pnl_usd || 0).toFixed(4)),
         referralCount: Number(r.ref_count || 0),
+        avgR: Number(Number(r.avg_r || 0).toFixed(2)),
       };
     }),
   };

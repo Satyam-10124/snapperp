@@ -62,6 +62,7 @@ export interface DbSnapRecord {
   vibeTag: string;
   reason: "MANUAL" | "TP_HIT" | "SL_HIT" | "BE_RATCHET" | null;
   txHash: string | null;
+  verified?: boolean;
   openedAt: number;
   closedAt: number | null;
 }
@@ -97,6 +98,7 @@ export interface LeaderboardTrader {
   totalVolumeUsd: number;
   totalPnlUsd: number;
   referralCount: number;
+  avgR?: number;
 }
 
 export interface LeaderboardResponse {
@@ -124,41 +126,90 @@ export function getOrCreateGuestId(): string {
   }
 }
 
+const TOKEN_KEY = "snapperp_session_v5";
+
+export function getToken(): string | null {
+  try {
+    return localStorage.getItem(TOKEN_KEY);
+  } catch {
+    return null;
+  }
+}
+
+function setToken(t: string | null | undefined) {
+  try {
+    if (t) localStorage.setItem(TOKEN_KEY, t);
+    else localStorage.removeItem(TOKEN_KEY);
+  } catch {
+    /* ignore */
+  }
+}
+
+export function clearSessionToken() {
+  setToken(null);
+}
+
+function authHeaders(): Record<string, string> {
+  const t = getToken();
+  return t ? { "Content-Type": "application/json", Authorization: `Bearer ${t}` } : { "Content-Type": "application/json" };
+}
+
+/** Fetch the one-time sign-in message for a wallet. */
+export async function fetchLoginMessage(address: string): Promise<string> {
+  const res = await fetch(`/api/auth/nonce?address=${encodeURIComponent(address)}`);
+  const json = await res.json();
+  if (!res.ok) throw new Error(json?.error || "Could not start sign-in");
+  return json.message as string;
+}
+
+/**
+ * Session sync.
+ * - { guestId }            → guest session (or refresh of the current token's session)
+ * - { walletAddress, signature } → proves the wallet, merges this device's guest history
+ */
 export async function syncDbSession(params: {
   walletAddress?: string | null;
+  signature?: string | null;
   guestId?: string | null;
   referredBy?: string | null;
 }): Promise<SessionPayload | null> {
   try {
     const res = await fetch("/api/auth/session", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: authHeaders(),
       body: JSON.stringify(params),
     });
     if (!res.ok) return null;
-    return (await res.json()) as SessionPayload;
+    const json = (await res.json()) as SessionPayload & { token?: string };
+    setToken(json.token);
+    return json;
   } catch {
     return null;
   }
 }
 
-export async function updateDbHandle(userId: string, handle: string): Promise<SessionPayload> {
+/** True when the stored session already belongs to this wallet (no signature needed). */
+export function sessionIsWallet(session: SessionPayload | null, address: string): boolean {
+  return Boolean(session?.user?.walletAddress && session.user.walletAddress.toLowerCase() === address.toLowerCase());
+}
+
+export async function updateDbHandle(_userId: string, handle: string): Promise<SessionPayload> {
   const res = await fetch("/api/user/profile", {
     method: "PATCH",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ userId, handle }),
+    headers: authHeaders(),
+    body: JSON.stringify({ handle }),
   });
   const json = await res.json();
   if (!res.ok) throw new Error(json?.error || "Could not update handle");
   return json as SessionPayload;
 }
 
-export async function resetDbPaper(userId: string): Promise<SessionPayload | null> {
+export async function resetDbPaper(_userId: string): Promise<SessionPayload | null> {
   try {
     const res = await fetch("/api/user/reset-paper", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ userId }),
+      headers: authHeaders(),
+      body: "{}",
     });
     if (!res.ok) return null;
     return (await res.json()) as SessionPayload;
@@ -168,7 +219,7 @@ export async function resetDbPaper(userId: string): Promise<SessionPayload | nul
 }
 
 export async function createDbSnap(
-  userId: string,
+  _userId: string,
   payload: {
     id?: string;
     symbol: string;
@@ -186,13 +237,17 @@ export async function createDbSnap(
     txHash?: string | null;
   }
 ): Promise<{ snap: DbSnapRecord; session: SessionPayload } | null> {
+  const res = await fetch("/api/snaps", {
+    method: "POST",
+    headers: authHeaders(),
+    body: JSON.stringify(payload),
+  }).catch(() => null);
+  if (!res) return null;
+  if (!res.ok) {
+    const j = await res.json().catch(() => ({}));
+    throw new Error(j?.error || "Could not save snap");
+  }
   try {
-    const res = await fetch("/api/snaps", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ userId, ...payload }),
-    });
-    if (!res.ok) return null;
     return (await res.json()) as { snap: DbSnapRecord; session: SessionPayload };
   } catch {
     return null;
@@ -206,7 +261,7 @@ export async function lockDbSnapBe(
   try {
     const res = await fetch(`/api/snaps/${encodeURIComponent(snapId)}`, {
       method: "PATCH",
-      headers: { "Content-Type": "application/json" },
+      headers: authHeaders(),
       body: JSON.stringify({ action: "lock_be", slPx }),
     });
     if (!res.ok) return null;
@@ -216,30 +271,20 @@ export async function lockDbSnapBe(
   }
 }
 
+/**
+ * Ask the server to settle a snap. exitPx/reason are hints only: practice trades are priced at the
+ * server's mid, Hyperliquid trades from your fills, Lighter trades from your realized PnL.
+ */
 export async function closeDbSnap(
   snapId: string,
   exitPx: number,
-  reason: "MANUAL" | "TP_HIT" | "SL_HIT" | "BE_RATCHET" = "MANUAL",
-  opts?: {
-    pnlUsdOverride?: number;
-    grossPnlUsd?: number;
-    feeUsd?: number;
-    entryPxOverride?: number;
-  }
+  reason: "MANUAL" | "TP_HIT" | "SL_HIT" | "BE_RATCHET" = "MANUAL"
 ): Promise<{ snap: DbSnapRecord; session: SessionPayload } | null> {
   try {
     const res = await fetch(`/api/snaps/${encodeURIComponent(snapId)}`, {
       method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        action: "close",
-        exitPx,
-        reason,
-        pnlUsdOverride: opts?.pnlUsdOverride,
-        grossPnlUsd: opts?.grossPnlUsd,
-        feeUsd: opts?.feeUsd,
-        entryPxOverride: opts?.entryPxOverride,
-      }),
+      headers: authHeaders(),
+      body: JSON.stringify({ action: "close", exitPx, reason }),
     });
     if (!res.ok) return null;
     return (await res.json()) as { snap: DbSnapRecord; session: SessionPayload };

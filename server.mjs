@@ -10,19 +10,25 @@ import {
   getLeaderboard,
   getPublicSnap,
   getRecentGlobalSnaps,
+  getOwnedSnap,
+  getUserRow,
   getUserWithSnaps,
   lockSnapBe,
+  markTokenIssued,
   resetUserPaper,
   updateUserProfile,
   upsertSession,
 } from "./db.mjs";
+import { createNonce, issueToken, readToken, userFromRequest, verifyWalletLogin } from "./auth.mjs";
+import { clientIp, publicId, rateLimit, routeClass } from "./guard.mjs";
+import { hlSettlement, lighterMarketState } from "./settle.mjs";
 
 const execFileAsync = promisify(execFile);
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DIST_DIR = path.join(__dirname, "dist");
 const PORT = Number(process.env.PORT || 8790);
 const LIGHTER_REST = "https://mainnet.zklighter.elliot.ai";
-const HL_INFO = "https://api.hyperliquid.xyz/info";
+const HL_INFO = process.env.HL_INFO_URL || "https://api.hyperliquid.xyz/info";
 const KALSHI_BASE = "https://api.elections.kalshi.com/trade-api/v2";
 const GAMMA_BASE = "https://gamma-api.polymarket.com";
 
@@ -206,9 +212,13 @@ async function fetchMacroPillars() {
     }
   }
 
-  const istNow = new Date(Date.now() + 5.5 * 3600_000);
-  const istHr = istNow.getUTCHours();
-  const inUsShield = istHr >= 16 && istHr < 23;
+  // US cash session (09:00–16:30 New York, DST-aware) = "US SHIELD": wider spreads, news-driven moves.
+  const ny = new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", hour: "numeric", minute: "numeric", hour12: false, weekday: "short" })
+    .formatToParts(new Date())
+    .reduce((o, p) => ((o[p.type] = p.value), o), {});
+  const nyMin = (Number(ny.hour) % 24) * 60 + Number(ny.minute);
+  const weekday = !["Sat", "Sun"].includes(ny.weekday);
+  const inUsShield = weekday && nyMin >= 9 * 60 && nyMin < 16 * 60 + 30;
 
   macroCache = {
     fearGreed,
@@ -361,6 +371,14 @@ async function getLighterMarketMeta(symbol) {
   );
   if (!mkt) throw new Error(`${symbol}-PERP not active on Lighter`);
   return mkt;
+}
+
+/** Minimal env for the Lighter signer process: never pass server secrets (SESSION_SECRET etc.) to it. */
+function pyBaseEnv() {
+  const keep = ["PATH", "HOME", "LANG", "LC_ALL", "PYTHONPATH", "VIRTUAL_ENV", "SSL_CERT_FILE", "TZ"];
+  const out = {};
+  for (const k of keep) if (process.env[k]) out[k] = process.env[k];
+  return out;
 }
 
 function validateLighterAuth(body) {
@@ -592,6 +610,13 @@ async function computeUnifiedWalls() {
         else if (struct.rsi1h >= 68) score -= 14;                                  // Pillar 5: Overbought structure
         if (fundingAnnPct <= -10) score += 12;                                     // Pillar 5: Negative funding short squeeze
         else if (fundingAnnPct >= 18 && netBookImb < 0) score -= 12;               // Pillar 5: Crowded longs flush
+        // Pillar 1: Fear & Greed, contrarian and small (crypto only). Extreme fear leans long, extreme greed leans short.
+        const fgv = Number(macro?.fearGreed?.value ?? 50);
+        if (item.category === "crypto") {
+          if (fgv <= 20) score += 6;
+          else if (fgv >= 80) score -= 6;
+        }
+        // Pillar 2 (Kalshi / Polymarket) is shown as context only: those markets aren't directional per asset.
         const pillarScore = Number(Math.max(-100, Math.min(100, score)).toFixed(1));
 
         const side = pillarScore >= 0 ? "LONG" : "SHORT";
@@ -612,7 +637,10 @@ async function computeUnifiedWalls() {
           verdict = `WATCH ${side}`;
         }
 
-        const confidence = Math.min(97, Math.max(45, Math.round(48 + absScore * 0.55 - (blocked ? 18 : 0))));
+        // Grades, not fake probabilities. "WAIT" means no trade: Ted sits on his paws.
+        const grade = blocked ? "BLOCKED" : absScore >= 34 ? "A+" : absScore >= 18 ? "B" : "WAIT";
+        const tradeable = grade === "A+" || grade === "B";
+        const confidence = Math.min(97, Math.max(45, Math.round(48 + absScore * 0.55 - (blocked ? 18 : 0)))); // legacy field
         const vibeTag = blocked
           ? verdict
           : absScore >= 34
@@ -659,17 +687,20 @@ async function computeUnifiedWalls() {
           side,
           vibeTag,
           confidence,
+          grade,
+          tradeable,
         };
       })
     );
 
     // Rank cleanly: Non-blocked A+ 5-Pillar setups FIRST, then WATCH, then blocked/chop last!
     const markets = rows.filter(Boolean).sort((a, b) => {
+      if (a.tradeable !== b.tradeable) return a.tradeable ? -1 : 1;
       if (a.blocked !== b.blocked) return a.blocked ? 1 : -1;
       return Math.abs(b.pillarScore) - Math.abs(a.pillarScore);
     });
 
-    wallsCache = { updatedAt: new Date().toISOString(), engine: "5-Pillar Quant v5.0", macro, markets, mids };
+    wallsCache = { updatedAt: new Date().toISOString(), engine: "5-Pillar Quant v5.3", scoreInputs: "walls · CVD · RSI · funding · fear&greed", contextOnly: "Kalshi · Polymarket · session", macro, markets, mids };
     wallsCacheAt = Date.now();
     return wallsCache;
   })().finally(() => {
@@ -679,12 +710,86 @@ async function computeUnifiedWalls() {
   return wallsInFlight;
 }
 
+// ─── Trust layer helpers ───
+const maskSnap = (snap) => (snap ? { ...snap, userId: publicId(snap.userId) } : snap);
+const httpError = (status, message) => Object.assign(new Error(message), { status });
+
+async function serverMid(symbol) {
+  if (Date.now() - midsCache.updatedAt > 4000 || !midsCache.mids[symbol]) await refreshFastMids();
+  const px = Number(midsCache.mids[symbol] || 0);
+  if (!(px > 0)) throw new Error("upstream 0: no mid");
+  return px;
+}
+
+/** Settlement for a close request. The client may only hint the reason; prices and PnL come from the server. */
+async function settleSnap(row, body) {
+  const hinted = ["MANUAL", "TP_HIT", "SL_HIT", "BE_RATCHET"].includes(body.reason) ? body.reason : "MANUAL";
+
+  if (row.mode === "PAPER") {
+    const mid = await serverMid(row.symbol);
+    const isLong = row.side === "LONG";
+    const tol = 0.002; // TP/SL hits are honoured within 0.2% of the server mid (ticks between polls)
+    let exitPx = mid;
+    let reason = "MANUAL";
+    const tpReached = isLong ? mid >= row.tp_px * (1 - tol) : mid <= row.tp_px * (1 + tol);
+    const slReached = isLong ? mid <= row.sl_px * (1 + tol) : mid >= row.sl_px * (1 - tol);
+    if (hinted === "TP_HIT" && tpReached) { exitPx = row.tp_px; reason = "TP_HIT"; }
+    else if ((hinted === "SL_HIT" || hinted === "BE_RATCHET") && slReached) {
+      exitPx = row.sl_px; reason = row.be_locked ? "BE_RATCHET" : "SL_HIT";
+    }
+    return { exitPx, reason, verified: true };
+  }
+
+  const owner = getUserRow(row.user_id);
+  const addr = owner?.wallet_address;
+  if (!addr) throw httpError(401, "Sign in with your wallet to settle real trades");
+
+  if (row.venue === "lighter") {
+    const st = await lighterMarketState(addr, row.symbol);
+    if (st?.open) throw httpError(409, "Position is still open on Lighter");
+    if (st && st.realizedPnl != null && row.lt_realized_open != null) {
+      const net = Number((st.realizedPnl - Number(row.lt_realized_open)).toFixed(4));
+      const exitHint = Number(body.exitPx) > 0 ? Number(body.exitPx) : row.entry_px;
+      return { exitPx: exitHint, grossPnlUsd: net, feeUsd: 0, netPnlUsd: net, reason: net > 0 ? "TP_HIT" : "SL_HIT", verified: true };
+    }
+    // Lighter did not report realized PnL: settle at the server mid, and do NOT mark verified.
+    const mid = await serverMid(row.symbol);
+    return { exitPx: mid, reason: "MANUAL", verified: false };
+  }
+
+  // Hyperliquid: retry briefly while the fill indexer catches up.
+  for (let i = 0; i < 3; i++) {
+    const st = await hlSettlement(addr, row.symbol, Number(row.opened_at));
+    if (st) {
+      return {
+        entryPx: st.entryPx,
+        exitPx: st.exitPx,
+        grossPnlUsd: st.grossPnlUsd,
+        feeUsd: st.feeUsd,
+        netPnlUsd: st.netPnlUsd,
+        reason: st.grossPnlUsd > 0 ? "TP_HIT" : row.be_locked ? "BE_RATCHET" : "SL_HIT",
+        verified: true,
+      };
+    }
+    await new Promise((r) => setTimeout(r, 700));
+  }
+  throw httpError(409, "No closing fill on Hyperliquid yet. Close the position first.");
+}
+
 const server = http.createServer(async (req, res) => {
   try {
     const url = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
     res.setHeader("Access-Control-Allow-Origin", "*");
     res.setHeader("Access-Control-Allow-Methods", "GET, POST, PATCH, OPTIONS");
-    res.setHeader("Access-Control-Allow-Headers", "Content-Type");
+    res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization");
+
+    if (url.pathname.startsWith("/api/") && req.method !== "OPTIONS") {
+      const wait = rateLimit(clientIp(req), routeClass(req.method, url.pathname));
+      if (wait > 0) {
+        res.setHeader("Retry-After", String(wait));
+        return sendJson(res, 429, { error: `Slow down, Ted needs a breather. Try again in ${wait}s.` });
+      }
+    }
 
     if (req.method === "OPTIONS") {
       res.writeHead(204);
@@ -728,61 +833,92 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, await fetchLighterBooks());
     }
 
-    // ─── SQLite User Management & Product Engine APIs ───
+    // ─── Auth: signed wallet login + session tokens ───
+    if (url.pathname === "/api/auth/nonce" && req.method === "GET") {
+      return sendJson(res, 200, createNonce(url.searchParams.get("address")));
+    }
+
     if (url.pathname === "/api/auth/session" && req.method === "POST") {
       const body = await readJson(req);
-      return sendJson(
-        res,
-        200,
-        upsertSession({ walletAddress: body.walletAddress, guestId: body.guestId, referredBy: body.referredBy })
-      );
+      const tokenUid = userFromRequest(req);
+      let walletAddress = null;
+      let guestId = null;
+
+      if (body.walletAddress && body.signature) {
+        // Fresh wallet proof. Merges the caller's guest history only if their token proves they own it.
+        walletAddress = await verifyWalletLogin(body.walletAddress, body.signature);
+        if (tokenUid?.startsWith("guest:")) guestId = tokenUid.slice("guest:".length);
+      } else if (tokenUid) {
+        // Refresh: the token is the identity. A wallet session stays that wallet.
+        const row = getUserRow(tokenUid);
+        if (row) {
+          const out = getUserWithSnaps(tokenUid);
+          return sendJson(res, 200, { ...out, token: issueToken(tokenUid) });
+        }
+      } else if (body.guestId) {
+        // New device or first visit. An existing guest that already got a token can't be claimed by id alone.
+        const gid = String(body.guestId);
+        const row = getUserRow(`guest:${gid}`);
+        guestId = !row || !row.token_issued ? gid : `${gid.slice(0, 40)}_${Date.now().toString(36)}`;
+      }
+
+      const out = upsertSession({ walletAddress, guestId, referredBy: body.referredBy });
+      markTokenIssued(out.user.id);
+      return sendJson(res, 200, { ...out, token: issueToken(out.user.id) });
     }
+
+    // Everything below that writes or reads private data needs a session token.
+    const needsAuth =
+      url.pathname.startsWith("/api/user") ||
+      (url.pathname === "/api/snaps" && req.method === "POST") ||
+      (url.pathname.startsWith("/api/snaps/") && req.method === "PATCH");
+    const uid = needsAuth ? userFromRequest(req) : null;
+    if (needsAuth && !uid) return sendJson(res, 401, { error: "Session expired, please reload" });
 
     if (url.pathname === "/api/user/profile" && req.method === "PATCH") {
       const body = await readJson(req);
-      return sendJson(res, 200, updateUserProfile(String(body.userId || ""), { handle: body.handle }));
+      return sendJson(res, 200, updateUserProfile(uid, { handle: body.handle }));
     }
 
     if (url.pathname === "/api/user/reset-paper" && req.method === "POST") {
-      const body = await readJson(req);
-      return sendJson(res, 200, resetUserPaper(String(body.userId || "")));
+      return sendJson(res, 200, resetUserPaper(uid));
     }
 
     if (url.pathname === "/api/user") {
-      const userId = String(url.searchParams.get("id") || "");
-      const data = getUserWithSnaps(userId);
+      const data = getUserWithSnaps(uid);
       if (!data) return sendJson(res, 404, { error: "User not found" });
       return sendJson(res, 200, data);
     }
 
     if (url.pathname === "/api/snaps" && req.method === "POST") {
       const body = await readJson(req);
-      return sendJson(res, 200, createSnap(String(body.userId || ""), body));
+      const extra = {};
+      if (body.mode === "LIVE") {
+        const owner = getUserRow(uid);
+        if (!owner?.wallet_address) throw new Error("Sign in with your wallet to record real trades");
+        if (body.venue === "lighter") {
+          // Snapshot realized PnL now, so the close can be verified from Lighter's own numbers.
+          const st = await lighterMarketState(owner.wallet_address, String(body.symbol || "").toUpperCase()).catch(() => null);
+          if (st?.realizedPnl != null) extra.ltRealizedOpen = st.realizedPnl;
+        }
+      }
+      return sendJson(res, 200, createSnap(uid, body, extra));
     }
 
     if (url.pathname === "/api/snaps/recent") {
       const limit = Number(url.searchParams.get("limit") || 30);
       const mode = url.searchParams.get("mode");
-      return sendJson(res, 200, { snaps: getRecentGlobalSnaps(limit, mode) });
+      return sendJson(res, 200, { snaps: getRecentGlobalSnaps(limit, mode).map(maskSnap) });
     }
 
     if (url.pathname.startsWith("/api/snaps/") && req.method === "PATCH") {
       const snapId = decodeURIComponent(url.pathname.slice("/api/snaps/".length));
       const body = await readJson(req);
-      if (body.action === "lock_be") return sendJson(res, 200, lockSnapBe(snapId, body.slPx));
+      if (body.action === "lock_be") return sendJson(res, 200, lockSnapBe(snapId, uid, body.slPx));
       if (body.action === "close") {
-        return sendJson(
-          res,
-          200,
-          closeSnap(snapId, {
-            exitPx: body.exitPx,
-            entryPxOverride: body.entryPxOverride ?? null,
-            reason: body.reason || "MANUAL",
-            pnlUsdOverride: body.pnlUsdOverride ?? null,
-            grossPnlUsd: body.grossPnlUsd ?? null,
-            feeUsd: body.feeUsd ?? 0,
-          })
-        );
+        const row = getOwnedSnap(snapId, uid);
+        if (row.status === "CLOSED") return sendJson(res, 200, closeSnap(snapId, uid, {}));
+        return sendJson(res, 200, closeSnap(snapId, uid, await settleSnap(row, body)));
       }
       return sendJson(res, 400, { error: "Invalid snap action" });
     }
@@ -791,13 +927,15 @@ const server = http.createServer(async (req, res) => {
       const snapId = decodeURIComponent(url.pathname.slice("/api/snap/".length));
       const snap = getPublicSnap(snapId);
       if (!snap) return sendJson(res, 404, { error: "Snap receipt not found" });
-      return sendJson(res, 200, { snap });
+      return sendJson(res, 200, { snap: maskSnap(snap) });
     }
 
     if (url.pathname === "/api/leaderboard") {
       const limit = Number(url.searchParams.get("limit") || 25);
       const mode = url.searchParams.get("mode");
-      return sendJson(res, 200, getLeaderboard(limit, mode));
+      const board = getLeaderboard(limit, mode);
+      board.traders = board.traders.map((t) => ({ ...t, id: publicId(t.id) }));
+      return sendJson(res, 200, board);
     }
 
     // ─── Stateless Non-Custodial Lighter 0.00%-Fee Execution Relay (Supports Crypto + XAU + Stocks!) ───
@@ -888,7 +1026,7 @@ asyncio.run(main())
       const { stdout } = await execFileAsync(resolveLighterPython(), ["-c", py], {
         timeout: 25_000,
         env: {
-          ...process.env,
+          ...pyBaseEnv(),
           LT_ACC_IDX: String(accIdx),
           LT_KEY_IDX: String(keyIdx),
           LT_API_PK: pk,
@@ -954,7 +1092,7 @@ asyncio.run(main())
       const { stdout } = await execFileAsync(resolveLighterPython(), ["-c", py], {
         timeout: 25_000,
         env: {
-          ...process.env,
+          ...pyBaseEnv(),
           LT_ACC_IDX: String(accIdx),
           LT_KEY_IDX: String(keyIdx),
           LT_API_PK: pk,
@@ -1032,7 +1170,7 @@ asyncio.run(main())
       const { stdout } = await execFileAsync(resolveLighterPython(), ["-c", py], {
         timeout: 25_000,
         env: {
-          ...process.env,
+          ...pyBaseEnv(),
           LT_ACC_IDX: String(accIdx),
           LT_KEY_IDX: String(keyIdx),
           LT_API_PK: pk,
@@ -1149,7 +1287,20 @@ asyncio.run(main())
     });
     fs.createReadStream(filePath).pipe(res);
   } catch (err) {
-    sendJson(res, 500, { error: err?.message || "Server error" });
+    const msg = err?.message || "Server error";
+    if (/fetch failed|ECONNREFUSED|ETIMEDOUT|ENOTFOUND|aborted|upstream \d/i.test(msg)) {
+      return sendJson(res, 503, { error: "Price feed busy, nothing changed. Try again in a few seconds." });
+    }
+    if (err?.status) return sendJson(res, err.status, { error: msg });
+    const status = /not found/i.test(msg)
+      ? 404
+      : /signature|login expired|session|sign in/i.test(msg)
+        ? 401
+        : /invalid|required|must be|up to 3|too large|only trading/i.test(msg)
+          ? 400
+          : 500;
+    if (status === 500) console.error("[SnapPerp]", req.method, req.url?.split("?")[0], msg);
+    sendJson(res, status, { error: status === 500 ? "Server error" : msg });
   }
 });
 
