@@ -307,24 +307,24 @@ export default function LiveGuardView({
                     </div>
                     <div
                       className={`font-display font-bold text-[36px] leading-tight ${
-                        upnl >= 0 ? "text-long-ink" : "text-short-ink"
+                        execCloseEst >= 0 ? "text-long-ink" : "text-short-ink"
                       }`}
                     >
-                      {fmtPnl(upnl)}
+                      {fmtPnl(execCloseEst)}
                     </div>
                     <div className="text-[10.5px] font-extrabold text-muted">
-                      $0.00 fee · {ltTick ? "Lighter WS Mark" : "Live Mark"} · Instant close{" "}
-                      <span className={execCloseEst >= 0 ? "text-long-ink" : "text-short-ink"}>
-                        {fmtPnl(execCloseEst)}
+                      $0.00 fee · {ltTick ? "Real Bid/Ask Close" : "Est. Close"} · Mark{" "}
+                      <span className={upnl >= 0 ? "text-long-ink" : "text-short-ink"}>
+                        {fmtPnl(upnl)}
                       </span>
                     </div>
                   </div>
-                  <Teddy size={74} mood={upnl >= 0 ? "guard" : "idle"} />
+                  <Teddy size={74} mood={execCloseEst >= 0 ? "guard" : "idle"} />
                 </div>
 
                 <div className="grid grid-cols-3 gap-2">
                   <Stat label="Entry" value={fmtPx(pos.avgEntry, pxDec)} />
-                  <Stat label="Lighter Mark" value={fmtPx(markPx, pxDec)} tone={upnl >= 0 ? "target" : "stop"} />
+                  <Stat label={isLong ? "Best Bid" : "Best Ask"} value={fmtPx(closeExecPx, pxDec)} tone={execCloseEst >= 0 ? "target" : "stop"} />
                   <Stat label="OCO Orders" value={`${pos.openOrders} active`} />
                 </div>
 

@@ -146,8 +146,9 @@ export async function executeKingSponsoredScalp(
 
 export async function closeKingSponsoredPosition(
   sessionToken: string,
-  pos: LiveLighterPosition
-): Promise<{ txHash: string; exitPx: number }> {
+  pos: LiveLighterPosition,
+  markPx?: number
+): Promise<{ txHash: string; exitPx: number; fillVerified?: boolean }> {
   const res = await fetch("/api/king/close", {
     method: "POST",
     headers: {
@@ -158,11 +159,16 @@ export async function closeKingSponsoredPosition(
       symbol: pos.symbol,
       side: pos.side,
       size: pos.size,
+      ...(markPx && markPx > 0 ? { markPx } : {}),
     }),
   });
   const json = await res.json();
   if (!res.ok || !json?.ok) throw new Error(json?.error || "Sponsored close failed");
-  return { txHash: json.txHash || "", exitPx: Number(json.exitPx || pos.avgEntry) };
+  return {
+    txHash: json.txHash || "",
+    exitPx: Number(json.exitPx || markPx || pos.avgEntry),
+    fillVerified: Boolean(json.fillVerified),
+  };
 }
 
 export async function ratchetKingSponsoredBe(

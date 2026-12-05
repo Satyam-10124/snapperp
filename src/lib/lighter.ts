@@ -188,8 +188,9 @@ export async function executeRealLighterScalp(
 
 export async function closeRealLighterPosition(
   creds: LighterCredentials,
-  pos: LiveLighterPosition
-): Promise<{ exitPx: number; txHash: string }> {
+  pos: LiveLighterPosition,
+  markPx?: number
+): Promise<{ exitPx: number; txHash: string; fillVerified?: boolean }> {
   const res = await fetch("/api/lighter/close", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -200,13 +201,18 @@ export async function closeRealLighterPosition(
       symbol: pos.symbol,
       side: pos.side,
       size: pos.size,
+      ...(markPx && markPx > 0 ? { markPx } : {}),
     }),
   });
   const json = await res.json();
   if (!res.ok || !json.ok) {
     throw new Error(json?.error || "Lighter close failed");
   }
-  return { exitPx: Number(json.exitPx || pos.avgEntry), txHash: String(json.txHash || "") };
+  return {
+    exitPx: Number(json.exitPx || markPx || pos.avgEntry),
+    txHash: String(json.txHash || ""),
+    fillVerified: Boolean(json.fillVerified),
+  };
 }
 
 export async function ratchetRealLighterBe(

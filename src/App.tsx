@@ -347,7 +347,44 @@ export function App() {
         fetchUserChainBalances(addr).catch(() => null),
         fetchRealHlLifetimeStats(addr).catch(() => null),
       ]);
-      if (lt) setLighterAccount(lt);
+      if (lt) {
+        setLighterAccount(lt);
+        if (lt.found) {
+          const activeLtSyms = new Set(lt.positions.filter((p) => p.size > 0).map((p) => p.symbol));
+          for (const s of openSnapsRef.current) {
+            if (s.mode !== "LIVE" || s.venue !== "lighter" || s.status !== "OPEN") continue;
+            if (activeLtSyms.has(s.symbol)) continue;
+            const ageMs = Date.now() - s.openedAt;
+            if (ageMs < 12_000) continue;
+            if (autoClosingIdsRef.current.has(s.id)) continue;
+            autoClosingIdsRef.current.add(s.id);
+            const livePx = midsRef.current[s.symbol] || s.entryPx;
+            const isRecent = ageMs < 6 * 60 * 60 * 1000;
+            const exitPx = isRecent ? livePx : s.entryPx;
+            const pnlEst = isRecent
+              ? Number(((s.side === "LONG" ? exitPx - s.entryPx : s.entryPx - exitPx) * s.size).toFixed(4))
+              : 0;
+            const reason: "MANUAL" | "TP_HIT" | "SL_HIT" = !isRecent
+              ? "MANUAL"
+              : pnlEst > 0
+              ? "TP_HIT"
+              : "SL_HIT";
+            closeDbSnap(s.id, exitPx, reason, {
+              entryPxOverride: s.entryPx,
+              grossPnlUsd: pnlEst,
+              feeUsd: 0,
+              pnlUsdOverride: pnlEst,
+            })
+              .then((r) => {
+                if (r) {
+                  applySession(r.session);
+                  refreshGlobalTables("LIVE");
+                }
+              })
+              .finally(() => autoClosingIdsRef.current.delete(s.id));
+          }
+        }
+      }
 
       // Smart Auto-DEX Selection: if user hasn't manually picked a venue, auto-select whichever DEX actually has funds!
       if (!userPickedVenueRef.current) {
@@ -742,7 +779,11 @@ export function App() {
   useEffect(() => {
     if (!walletAddress) return;
     refreshAccountAndChains(walletAddress);
-    const id = window.setInterval(() => refreshAccountAndChains(walletAddress), 12_000);
+    const id = window.setInterval(() => {
+      if (typeof document === "undefined" || document.visibilityState === "visible") {
+        void refreshAccountAndChains(walletAddress);
+      }
+    }, 5_000);
     return () => window.clearInterval(id);
   }, [walletAddress, refreshAccountAndChains]);
 
@@ -1400,10 +1441,16 @@ export function App() {
   }
 
   async function handleCloseLighter(pos: LiveLighterPosition) {
+    const ltTick = lighterMarks[pos.symbol];
+    const execMarkPx =
+      pos.side === "LONG"
+        ? ltTick?.bestBid || ltTick?.markPx || midsRef.current[pos.symbol] || pos.avgEntry
+        : ltTick?.bestAsk || ltTick?.markPx || midsRef.current[pos.symbol] || pos.avgEntry;
+
     if (isSponsored && kingSession) {
       setBusyAction(`lt-close-${pos.symbol}`);
       try {
-        const { exitPx } = await closeKingSponsoredPosition(kingSession.sessionToken, pos);
+        const { exitPx } = await closeKingSponsoredPosition(kingSession.sessionToken, pos, execMarkPx);
         const pnlUsd = Number(
           ((pos.side === "LONG" ? exitPx - pos.avgEntry : pos.avgEntry - exitPx) * pos.size).toFixed(4)
         );
@@ -1444,7 +1491,7 @@ export function App() {
     }
     setBusyAction(`lt-close-${pos.symbol}`);
     try {
-      const { exitPx } = await closeRealLighterPosition(lighterCreds, pos);
+      const { exitPx } = await closeRealLighterPosition(lighterCreds, pos, execMarkPx);
       const pnlUsd = Number(
         ((pos.side === "LONG" ? exitPx - pos.avgEntry : pos.avgEntry - exitPx) * pos.size).toFixed(4)
       );

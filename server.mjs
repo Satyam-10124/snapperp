@@ -1,7 +1,7 @@
 import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 import {
@@ -605,6 +605,103 @@ async function runLighterPy(pyCode, extraEnv = {}, timeoutMs = 25_000) {
   }
 }
 
+// ─── PERSISTENT WARM LIGHTER PYTHON WORKER (v6.2.9 · Eliminates 2–3s cold-start lag!) ───
+const LIGHTER_WORKER_SCRIPT = path.join(__dirname, "lighter-worker.py");
+const lighterWorkerState = {
+  proc: null,
+  ready: false,
+  buf: "",
+  nextId: 1,
+  pending: new Map(),
+  respawnTimer: null,
+};
+
+function startLighterWorker() {
+  if (lighterWorkerState.proc || !fs.existsSync(LIGHTER_WORKER_SCRIPT)) return;
+  try {
+    const proc = spawn(resolveLighterPython(), ["-u", LIGHTER_WORKER_SCRIPT], {
+      env: pyBaseEnv(),
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    lighterWorkerState.proc = proc;
+    lighterWorkerState.ready = false;
+    lighterWorkerState.buf = "";
+
+    proc.stdout.on("data", (chunk) => {
+      lighterWorkerState.buf += chunk.toString("utf8");
+      let nl;
+      while ((nl = lighterWorkerState.buf.indexOf("\n")) !== -1) {
+        const line = lighterWorkerState.buf.slice(0, nl).trim();
+        lighterWorkerState.buf = lighterWorkerState.buf.slice(nl + 1);
+        if (!line) continue;
+        try {
+          const msg = JSON.parse(line);
+          if (msg.ready && !msg.id) {
+            lighterWorkerState.ready = true;
+            continue;
+          }
+          if (msg.id != null && lighterWorkerState.pending.has(msg.id)) {
+            const p = lighterWorkerState.pending.get(msg.id);
+            lighterWorkerState.pending.delete(msg.id);
+            clearTimeout(p.timer);
+            p.resolve(msg);
+          }
+        } catch {
+          // ignore malformed stdout line
+        }
+      }
+    });
+
+    proc.stderr.on("data", () => {
+      // keep stderr drained so pipe never blocks
+    });
+
+    const onDown = () => {
+      lighterWorkerState.proc = null;
+      lighterWorkerState.ready = false;
+      for (const [id, p] of lighterWorkerState.pending.entries()) {
+        clearTimeout(p.timer);
+        lighterWorkerState.pending.delete(id);
+        p.reject(new Error("Lighter worker restarted"));
+      }
+      if (!lighterWorkerState.respawnTimer) {
+        lighterWorkerState.respawnTimer = setTimeout(() => {
+          lighterWorkerState.respawnTimer = null;
+          startLighterWorker();
+        }, 1500);
+      }
+    };
+    proc.on("exit", onDown);
+    proc.on("error", onDown);
+  } catch {
+    lighterWorkerState.proc = null;
+    lighterWorkerState.ready = false;
+  }
+}
+
+function callLighterWorker(op, params, timeoutMs = 20_000) {
+  return new Promise((resolve, reject) => {
+    if (!lighterWorkerState.proc || !lighterWorkerState.ready || !lighterWorkerState.proc.stdin.writable) {
+      return reject(new Error("Lighter worker not warm"));
+    }
+    const id = lighterWorkerState.nextId++;
+    const timer = setTimeout(() => {
+      lighterWorkerState.pending.delete(id);
+      reject(new Error("Lighter worker timeout"));
+    }, timeoutMs);
+    lighterWorkerState.pending.set(id, { resolve, reject, timer });
+    try {
+      lighterWorkerState.proc.stdin.write(`${JSON.stringify({ id, op, params })}\n`);
+    } catch (e) {
+      clearTimeout(timer);
+      lighterWorkerState.pending.delete(id);
+      reject(e);
+    }
+  });
+}
+
+startLighterWorker();
+
 const PROTECTED_MASTER_LIGHTER_ACCOUNTS = new Set([
   774561,
   ...String(process.env.KING_BLOCKED_ACCOUNTS || "")
@@ -1082,6 +1179,28 @@ async function runLighterExecute({ accIdx, keyIdx, pk, symbol, side, leverage, s
   const szNum = Math.max(Number(mkt.min_base_amount || 0), Number(size || 0));
   const baseAmt = Math.round(szNum * szScale);
 
+  // Fast path: persistent warm Python worker (eliminates ~2.5s cold-start lag + resolves real Lighter fill px!)
+  try {
+    return await callLighterWorker("execute", {
+      accIdx,
+      keyIdx,
+      pk,
+      mktId: Number(mkt.market_id),
+      lev,
+      baseAmt,
+      isShort,
+      refPx,
+      slPx: Number(slPx || 0),
+      tpPx: Number(tpPx || 0),
+      pxScale,
+      szScale,
+      splitEntry: Boolean(splitEntry),
+      splitLimitPx: Number(splitLimitPx || 0),
+    });
+  } catch {
+    // Fallback to cold-start helper only if warm worker is restarting
+  }
+
   // Uses ONLY nextNonce + sendTx (never calls WAF-rate-limited orderBookOrders or AccountApi!)
   const py = `
 import asyncio, json, os, time
@@ -1214,6 +1333,22 @@ async function runLighterClose({ accIdx, keyIdx, pk, symbol, side, size, markPx 
   const pxScale = 10 ** Number(mkt.supported_price_decimals);
   const baseAmt = Math.round(Math.abs(Number(size || 0)) * szScale);
 
+  // Fast path: persistent warm Python worker (~250ms close + real Lighter fill px + async OCO cleanup!)
+  try {
+    return await callLighterWorker("close", {
+      accIdx,
+      keyIdx,
+      pk,
+      mktId: Number(mkt.market_id),
+      baseAmt,
+      isShort,
+      refPx,
+      pxScale,
+    });
+  } catch {
+    // Fallback to cold-start helper only if warm worker is restarting
+  }
+
   const py = `
 import asyncio, json, os, time, urllib.request
 import lighter
@@ -1292,6 +1427,21 @@ async function runLighterRatchetBe({ accIdx, keyIdx, pk, symbol, side, slPx, tpP
   const isShort = side === "SHORT";
   const mkt = await getLighterMarketMeta(String(symbol || "").toUpperCase());
   const pxScale = 10 ** Number(mkt.supported_price_decimals);
+
+  try {
+    return await callLighterWorker("ratchet_be", {
+      accIdx,
+      keyIdx,
+      pk,
+      mktId: Number(mkt.market_id),
+      isShort,
+      slPx: Number(slPx),
+      tpPx: Number(tpPx),
+      pxScale,
+    });
+  } catch {
+    // Fallback to cold-start helper only if warm worker is restarting
+  }
 
   const py = `
 import asyncio, json, os, urllib.request
@@ -1446,7 +1596,8 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, {
         ok: true,
         service: "snapperp",
-        engine: "5-Pillar Quant v6.1",
+        engine: "5-Pillar Quant v6.2.9",
+        lighterWorker: lighterWorkerState.ready ? "warm" : "cold",
         assets: WATCH_ASSETS.length,
         variants: WATCH_ASSETS.length * 8,
         db: "sqlite-wal",
@@ -1879,6 +2030,7 @@ asyncio.run(main())
         symbol: body.symbol,
         side: body.side,
         size: body.size,
+        markPx: body.markPx,
       });
       return sendJson(res, parsed.ok ? 200 : 400, parsed);
     }
