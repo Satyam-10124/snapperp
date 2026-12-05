@@ -48,7 +48,7 @@ export function Stat({
 
 export function StreakPill({ streak }: { streak: number }) {
   return (
-    <div className={`chip sticker-sm ${streak >= 2 ? "bg-lemon" : "bg-white"}`}>
+    <div className={`chip sticker-sm ${streak >= 2 ? "bg-lemon" : "bg-card"}`}>
       <Flame />
       <span className="font-display text-[15px] font-semibold">{streak}</span>
       <span className="text-muted">streak</span>

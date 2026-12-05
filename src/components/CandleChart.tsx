@@ -45,6 +45,13 @@ const TV_INTERVAL_MAP: Record<CandleInterval, string> = {
   "1h": "60",
 };
 
+function chartTheme() {
+  const dark = document.documentElement.classList.contains("dark");
+  return dark
+    ? { bg: "#1F1A3A", text: "#B0A8D8", grid: "rgba(241,236,255,0.06)", ink: "#F1ECFF", border: "rgba(241,236,255,0.16)", candleEdge: "#0A0816" }
+    : { bg: "#FAF8FF", text: "#56507A", grid: "rgba(22,18,43,0.065)", ink: "#16122B", border: "rgba(22,18,43,0.16)", candleEdge: "#16122B" };
+}
+
 export default function CandleChart({
   symbol,
   pxDecimals = 2,
@@ -91,30 +98,31 @@ export default function CandleChart({
       Math.floor(el.getBoundingClientRect().width || el.clientWidth || window.innerWidth - 48)
     );
 
+    const th = chartTheme();
     const chart = createChart(el, {
       width: initialWidth,
       height: chartHeight,
       layout: {
-        background: { type: ColorType.Solid, color: "#FAF8FF" },
-        textColor: "#56507A",
+        background: { type: ColorType.Solid, color: th.bg },
+        textColor: th.text,
         fontFamily: "'Space Mono', monospace",
         fontSize: compact ? 10 : 11,
         attributionLogo: false,
       },
       grid: {
-        vertLines: { color: "rgba(22, 18, 43, 0.06)" },
-        horzLines: { color: "rgba(22, 18, 43, 0.07)" },
+        vertLines: { color: th.grid },
+        horzLines: { color: th.grid },
       },
       crosshair: {
-        vertLine: { color: "#16122B", width: 1, style: LineStyle.Dashed, labelBackgroundColor: "#16122B" },
-        horzLine: { color: "#16122B", width: 1, style: LineStyle.Dashed, labelBackgroundColor: "#FFE45C" },
+        vertLine: { color: th.ink, width: 1, style: LineStyle.Dashed, labelBackgroundColor: "#16122B" },
+        horzLine: { color: th.ink, width: 1, style: LineStyle.Dashed, labelBackgroundColor: "#FFE45C" },
       },
       rightPriceScale: {
-        borderColor: "rgba(22, 18, 43, 0.16)",
+        borderColor: th.border,
         scaleMargins: { top: 0.12, bottom: 0.18 },
       },
       timeScale: {
-        borderColor: "rgba(22, 18, 43, 0.16)",
+        borderColor: th.border,
         timeVisible: true,
         secondsVisible: false,
         rightOffset: 4,
@@ -126,10 +134,10 @@ export default function CandleChart({
     const candleSeries = chart.addSeries(CandlestickSeries, {
       upColor: "#3DDC97",
       downColor: "#FF7A7A",
-      borderUpColor: "#16122B",
-      borderDownColor: "#16122B",
-      wickUpColor: "#16122B",
-      wickDownColor: "#16122B",
+      borderUpColor: th.candleEdge,
+      borderDownColor: th.candleEdge,
+      wickUpColor: th.candleEdge,
+      wickDownColor: th.candleEdge,
       borderVisible: true,
       priceFormat: {
         type: "price",
@@ -145,6 +153,20 @@ export default function CandleChart({
     volSeries.priceScale().applyOptions({
       scaleMargins: { top: 0.84, bottom: 0 },
     });
+
+    // Re-skin live when the user flips day/night.
+    const themeObs = new MutationObserver(() => {
+      const t = chartTheme();
+      chart.applyOptions({
+        layout: { background: { type: ColorType.Solid, color: t.bg }, textColor: t.text },
+        grid: { vertLines: { color: t.grid }, horzLines: { color: t.grid } },
+        crosshair: { vertLine: { color: t.ink }, horzLine: { color: t.ink } },
+        rightPriceScale: { borderColor: t.border },
+        timeScale: { borderColor: t.border },
+      });
+      candleSeries.applyOptions({ borderUpColor: t.candleEdge, borderDownColor: t.candleEdge, wickUpColor: t.candleEdge, wickDownColor: t.candleEdge });
+    });
+    themeObs.observe(document.documentElement, { attributes: true, attributeFilter: ["class"] });
 
     chart.subscribeCrosshairMove((param) => {
       if (!param.time) {
@@ -196,6 +218,7 @@ export default function CandleChart({
     return () => {
       window.cancelAnimationFrame(rafId);
       ro.disconnect();
+      themeObs.disconnect();
       chart.remove();
       chartRef.current = null;
       candleSeriesRef.current = null;
@@ -374,7 +397,7 @@ export default function CandleChart({
 
   return (
     <div
-      className={`bg-white rounded-[22px] border-2 border-ink overflow-hidden ${
+      className={`bg-card rounded-[22px] border-2 border-ink overflow-hidden ${
         compact ? "p-2.5" : "p-3.5 sticker"
       } ${className}`}
     >
@@ -419,7 +442,7 @@ export default function CandleChart({
               onClick={() => setEngine((e) => (e === "hl" ? "tv" : "hl"))}
               title="Switch between Hyperliquid-exact TradingView Lightweight Chart and TradingView Pro Embed"
               className={`px-2.5 py-1 rounded-full text-[10.5px] font-black border border-ink press ${
-                engine === "tv" ? "bg-aqua text-ink" : "bg-white text-muted"
+                engine === "tv" ? "bg-aqua text-ink" : "bg-card text-muted"
               }`}
             >
               {engine === "hl" ? "TV Exact" : "TV Pro"}
@@ -442,12 +465,12 @@ export default function CandleChart({
       )}
 
       {/* Chart Body */}
-      <div className="relative w-full rounded-[14px] border border-ink/15 overflow-hidden bg-[#FAF8FF]">
+      <div className="relative w-full rounded-[14px] border border-ink/15 overflow-hidden bg-card">
         {engine === "hl" ? (
           <>
             <div ref={containerRef} style={{ width: "100%", height: chartHeight }} />
             {loading && (
-              <div className="absolute inset-0 bg-[#FAF8FF]/80 flex items-center justify-center text-xs font-extrabold text-muted pointer-events-none">
+              <div className="absolute inset-0 bg-card/80 flex items-center justify-center text-xs font-extrabold text-muted pointer-events-none">
                 Loading live Hyperliquid candles…
               </div>
             )}

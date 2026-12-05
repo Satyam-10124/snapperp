@@ -89,7 +89,7 @@ export default function TradingTablesView({
     <div className={compact ? "flex flex-col gap-3" : "px-4 sm:px-5 pb-28 flex flex-col gap-3"}>
       {/* Table Mode Switcher */}
       <div className="flex items-center justify-between gap-2">
-        <div className="flex items-center gap-1.5 bg-white p-1 rounded-[18px] border-2 border-ink shadow-[3px_3px_0_#16122b] overflow-x-auto no-scrollbar">
+        <div className="flex items-center gap-1.5 bg-card p-1 rounded-[18px] border-2 border-ink shadow-[3px_3px_0_rgb(var(--c-shadow))] overflow-x-auto no-scrollbar">
           {[
             { id: "scanner" as const, label: "Wall Matrix", icon: <Layers className="w-3.5 h-3.5" /> },
             {
@@ -128,7 +128,7 @@ export default function TradingTablesView({
         <button
           onClick={onRefreshTables}
           title="Refresh tables"
-          className="w-9 h-9 rounded-full bg-white sticker-sm press flex items-center justify-center shrink-0"
+          className="w-9 h-9 rounded-full bg-card sticker-sm press flex items-center justify-center shrink-0"
         >
           <RefreshCw className="w-3.5 h-3.5" />
         </button>
@@ -136,7 +136,7 @@ export default function TradingTablesView({
 
       {/* TAB 1: LIVE 5-PILLAR QUANT MATRIX TABLE (CRYPTO + GOLD + STOCKS) */}
       {subTab === "scanner" && (
-        <div className="bg-white rounded-[22px] sticker overflow-hidden">
+        <div className="bg-card rounded-[22px] sticker overflow-hidden">
           {/* 5-Pillar Macro + Category Filter Header */}
           <div className="px-3 py-2 bg-ground border-b-2 border-ink flex items-center justify-between gap-2 flex-wrap text-[11px] font-extrabold">
             <div className="flex gap-1">
@@ -152,7 +152,7 @@ export default function TradingTablesView({
                   key={c.id}
                   onClick={() => setCatFilter(c.id)}
                   className={`px-2 py-0.5 rounded-full border border-ink text-[10.5px] ${
-                    catFilter === c.id ? "bg-lemon text-ink" : "bg-white text-muted"
+                    catFilter === c.id ? "bg-lemon text-ink" : "bg-card text-muted"
                   }`}
                 >
                   {c.label}
@@ -161,7 +161,7 @@ export default function TradingTablesView({
             </div>
             {macro && (
               <div className="flex items-center gap-1.5 text-[10.5px] font-mono">
-                <span className="px-2 py-0.5 rounded-full bg-white border border-ink/30">
+                <span className="px-2 py-0.5 rounded-full bg-card border border-ink/30">
                   F&amp;G {macro.fearGreed.value} ({macro.fearGreed.label})
                 </span>
                 <span className="px-2 py-0.5 rounded-full bg-aqua border border-ink text-ink font-sans font-black">
@@ -255,7 +255,7 @@ export default function TradingTablesView({
                             onSelectCoin(m.symbol);
                           }}
                           className={`px-2.5 py-1 rounded-xl border-2 border-ink font-extrabold text-[11px] press ${
-                            selected ? "bg-lemon" : "bg-white"
+                            selected ? "bg-lemon" : "bg-card"
                           }`}
                         >
                           {selected ? "Active" : "Load ⚡"}
@@ -272,7 +272,7 @@ export default function TradingTablesView({
 
       {/* TAB 2: MY DB-PERSISTED SNAPS TABLE */}
       {subTab === "snaps" && (
-        <div className="bg-white rounded-[22px] sticker overflow-hidden">
+        <div className="bg-card rounded-[22px] sticker overflow-hidden">
           <div className="flex items-center justify-between gap-2 px-3 py-2.5 bg-ground border-b-2 border-ink">
             <div className="flex gap-1.5">
               {(["ALL", "OPEN", "WINS"] as const).map((f) => (
@@ -280,7 +280,7 @@ export default function TradingTablesView({
                   key={f}
                   onClick={() => setSnapFilter(f)}
                   className={`px-2.5 py-1 rounded-full text-[10.5px] font-extrabold border border-ink ${
-                    snapFilter === f ? "bg-aqua text-ink" : "bg-white text-muted"
+                    snapFilter === f ? "bg-aqua text-ink" : "bg-card text-muted"
                   }`}
                 >
                   {f}
@@ -360,7 +360,7 @@ export default function TradingTablesView({
                                 onClick={() => setChartSnapId(chartOpen ? null : s.id)}
                                 title="View live TradingView chart for this snap"
                                 className={`px-2 py-1 rounded-xl border-2 border-ink font-extrabold text-[11px] press ${
-                                  chartOpen ? "bg-aqua" : "bg-white"
+                                  chartOpen ? "bg-aqua" : "bg-card"
                                 }`}
                               >
                                 <CandlestickChart className="w-3.5 h-3.5" />
@@ -414,7 +414,7 @@ export default function TradingTablesView({
       {subTab === "hlfills" && mode === "LIVE" && (
         <div className="flex flex-col gap-2.5">
           {hlLifetime && (
-            <div className="bg-white rounded-[22px] sticker p-3 flex flex-col gap-2">
+            <div className="bg-card rounded-[22px] sticker p-3 flex flex-col gap-2">
               <div className="flex items-center justify-between gap-2 flex-wrap">
                 <span className="font-display font-bold text-sm">⚡ Lifetime On-Chain Hyperliquid PnL</span>
                 <span className="text-[10.5px] font-extrabold px-2 py-0.5 rounded-full bg-aqua border border-ink">
@@ -467,13 +467,13 @@ export default function TradingTablesView({
             </div>
           )}
 
-          <div className="bg-white rounded-[22px] sticker overflow-hidden">
+          <div className="bg-card rounded-[22px] sticker overflow-hidden">
             <div className="px-3 py-2 bg-aqua border-b-2 border-ink flex items-center justify-between gap-2">
               <div className="flex gap-1">
                 <button
                   onClick={() => setHlView("trades")}
                   className={`px-2.5 py-1 rounded-full text-[11px] font-black border border-ink ${
-                    hlView === "trades" ? "bg-lemon text-ink" : "bg-white text-muted"
+                    hlView === "trades" ? "bg-lemon text-ink" : "bg-card text-muted"
                   }`}
                 >
                   Completed Trades ({hlLifetime?.completedTrades.length ?? 0})
@@ -481,7 +481,7 @@ export default function TradingTablesView({
                 <button
                   onClick={() => setHlView("fills")}
                   className={`px-2.5 py-1 rounded-full text-[11px] font-black border border-ink ${
-                    hlView === "fills" ? "bg-lemon text-ink" : "bg-white text-muted"
+                    hlView === "fills" ? "bg-lemon text-ink" : "bg-card text-muted"
                   }`}
                 >
                   Raw Fills ({hlFills.length})
@@ -622,7 +622,7 @@ export default function TradingTablesView({
                 ["Volume", `$${Math.round(leaderboard.platform.totalVolumeUsd).toLocaleString()}`],
                 ["Wins", String(leaderboard.platform.totalWins)],
               ].map(([k, v]) => (
-                <div key={k} className="bg-white rounded-2xl border-2 border-ink px-2.5 py-2 text-center shadow-[2px_2px_0_#16122b]">
+                <div key={k} className="bg-card rounded-2xl border-2 border-ink px-2.5 py-2 text-center shadow-[2px_2px_0_rgb(var(--c-shadow))]">
                   <div className="text-[10px] font-extrabold text-muted">{k}</div>
                   <div className="font-display font-bold text-sm">{v}</div>
                 </div>
@@ -630,7 +630,7 @@ export default function TradingTablesView({
             </div>
           )}
 
-          <div className="bg-white rounded-[22px] sticker overflow-hidden">
+          <div className="bg-card rounded-[22px] sticker overflow-hidden">
             <div className="px-3.5 py-2 bg-lemon border-b-2 border-ink font-display font-bold text-sm flex items-center justify-between">
               <span>🏆 Top SnapPerp Scalpers</span>
               <span className="text-[11px] font-extrabold">Live DB Rankings</span>
@@ -689,7 +689,7 @@ export default function TradingTablesView({
 
           {/* Live Global Snap Feed */}
           {recentGlobalSnaps.length > 0 && (
-            <div className="bg-white rounded-[22px] sticker p-3">
+            <div className="bg-card rounded-[22px] sticker p-3">
               <div className="font-display font-bold text-sm mb-2">⚡ Live Community Snap Tape</div>
               <div className="flex flex-col gap-1.5 max-h-[200px] overflow-y-auto">
                 {recentGlobalSnaps.slice(0, 12).map((s) => (

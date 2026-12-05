@@ -4,21 +4,66 @@
 
 /* SnapPerp Neo-Cute Web3 Sticker Design System (inspired by Teddy Scalps) */
 :root {
-  --color-ground: #f1ecff;
-  --color-ink: #16122b;
-  --color-muted: #56507a;
-  --color-lilac: #e4dbff;
-  --color-lilac-deep: #d4c7ff;
-  --color-aqua: #97fce4;
-  --color-lemon: #ffe45c;
-  --color-long: #3ddc97;
-  --color-long-tint: #c3f8e2;
-  --color-long-ink: #146b4c;
-  --color-short: #ff7a7a;
-  --color-short-tint: #ffd6d6;
-  --color-short-ink: #9e3a2e;
-  --color-ice: #d2f4ff;
-  --color-honey: #c98f5a;
+  --c-ground: 241 236 255;
+  --c-card: 255 255 255;
+  --c-night: 22 18 43;
+  --c-ink: 22 18 43;
+  --c-line: 22 18 43;
+  --c-shadow: 22 18 43;
+  --c-muted: 86 80 122;
+  --c-lilac: 228 219 255;
+  --c-lilac-deep: 212 199 255;
+  --c-aqua: 151 252 228;
+  --c-lemon: 255 228 92;
+  --c-long: 61 220 151;
+  --c-long-tint: 195 248 226;
+  --c-long-ink: 20 107 76;
+  --c-short: 255 122 122;
+  --c-short-tint: 255 214 214;
+  --c-short-ink: 158 58 46;
+  --c-ice: 210 244 255;
+  --c-honey: 201 143 90;
+  --c-peach: 255 224 194;
+  --c-dots: 22 18 43;
+  color-scheme: light;
+}
+
+.dark {
+  --c-ground: 17 14 34;
+  --c-card: 31 26 58;
+  --c-night: 10 8 22;
+  --c-ink: 241 236 255;
+  --c-line: 241 236 255;
+  --c-shadow: 124 104 255;
+  --c-muted: 176 168 216;
+  --c-lilac: 47 39 86;
+  --c-lilac-deep: 61 51 112;
+  --c-aqua: 120 236 214;
+  --c-lemon: 255 222 89;
+  --c-long: 61 220 151;
+  --c-long-tint: 20 66 52;
+  --c-long-ink: 128 236 186;
+  --c-short: 255 122 122;
+  --c-short-tint: 78 30 38;
+  --c-short-ink: 255 160 150;
+  --c-ice: 25 54 72;
+  --c-honey: 201 143 90;
+  --c-peach: 86 58 40;
+  --c-dots: 241 236 255;
+  color-scheme: dark;
+}
+
+/* Bright accent fills always carry dark text and outlines, in both themes */
+.dark .bg-lemon, .dark .bg-aqua, .dark .bg-long, .dark .bg-short {
+  --c-ink: 22 18 43;
+  --c-muted: 70 64 104;
+  color: rgb(var(--c-ink));
+}
+
+/* Legacy aliases used by older rules */
+:root, .dark {
+  --color-ink: rgb(var(--c-line));
+  --color-ground: rgb(var(--c-ground));
 }
 
 @layer base {
@@ -32,10 +77,11 @@
   }
 
   body {
-    background-color: var(--color-ground);
-    background-image: radial-gradient(rgba(22, 18, 43, 0.065) 1.5px, transparent 1.5px);
+    transition: background-color 0.25s ease, color 0.25s ease;
+    background-color: rgb(var(--c-ground));
+    background-image: radial-gradient(rgb(var(--c-dots) / 0.07) 1.5px, transparent 1.5px);
     background-size: 22px 22px;
-    color: var(--color-ink);
+    color: rgb(var(--c-ink));
     font-family: "Nunito", system-ui, sans-serif;
     font-variant-numeric: tabular-nums;
     -webkit-tap-highlight-color: transparent;
@@ -56,17 +102,17 @@
 @layer components {
   .sticker {
     border: 2.5px solid var(--color-ink);
-    box-shadow: 4px 4px 0 var(--color-ink);
+    box-shadow: 4px 4px 0 rgb(var(--c-shadow));
   }
 
   .sticker-lg {
     border: 2.5px solid var(--color-ink);
-    box-shadow: 6px 6px 0 var(--color-ink);
+    box-shadow: 6px 6px 0 rgb(var(--c-shadow));
   }
 
   .sticker-sm {
     border: 2px solid var(--color-ink);
-    box-shadow: 2px 2px 0 var(--color-ink);
+    box-shadow: 2px 2px 0 rgb(var(--c-shadow));
   }
 
   .press {
@@ -79,7 +125,7 @@
 
   .press:active:not(:disabled) {
     transform: translate(3px, 3px);
-    box-shadow: 1px 1px 0 var(--color-ink);
+    box-shadow: 1px 1px 0 rgb(var(--c-shadow));
   }
 
   .chip {
@@ -98,7 +144,7 @@
   .stat {
     border-radius: 14px;
     padding: 8px 10px;
-    border: 2px solid rgba(22, 18, 43, 0.12);
+    border: 2px solid rgb(var(--c-line) / 0.12);
   }
 
   .stat-label {
@@ -147,4 +193,34 @@
   background-color: #f1ecff;
   background-image: radial-gradient(rgba(22, 18, 43, 0.065) 1.5px, transparent 1.5px);
   background-size: 22px 22px;
+}
+
+.dark .live-desk-bg {
+  background-color: #0c1f1a;
+  background-image: radial-gradient(rgba(61, 220, 151, 0.10) 1.5px, transparent 1.5px);
+}
+.dark .practice-arena-bg {
+  background-color: rgb(var(--c-ground));
+  background-image: radial-gradient(rgb(var(--c-dots) / 0.08) 1.5px, transparent 1.5px);
+}
+
+/* Night mode extras: starry dots, soft glow around Ted, lighter dashed lines */
+.dark body {
+  background-image:
+    radial-gradient(rgb(var(--c-dots) / 0.08) 1.5px, transparent 1.5px),
+    radial-gradient(60% 40% at 85% 0%, rgb(124 104 255 / 0.22), transparent 70%),
+    radial-gradient(50% 35% at 0% 100%, rgb(151 252 228 / 0.10), transparent 70%);
+  background-size: 22px 22px, 100% 100%, 100% 100%;
+  background-attachment: scroll, fixed, fixed;
+}
+.dark .ted {
+  filter: drop-shadow(0 0 8px rgb(124 104 255 / 0.45));
+}
+.dark .sticker,
+.dark .sticker-sm,
+.dark .sticker-lg {
+  border-color: rgb(var(--c-line) / 0.9);
+}
+@media (prefers-reduced-motion: reduce) {
+  .animate-float { animation: none; }
 }

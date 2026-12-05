@@ -192,9 +192,9 @@ export default function WalletPlayView({
   }
 
   return (
-    <div className="px-4 sm:px-5 lg:px-0 pb-28 lg:pb-8 flex flex-col items-center gap-3.5">
+    <div className="px-4 sm:px-5 lg:px-0 pb-2 lg:pb-4 flex flex-col items-center gap-3.5">
       {/* Mode-Isolated Profile Card */}
-      <div className="w-full bg-white rounded-[26px] sticker p-4 flex flex-col items-center gap-3 mt-1">
+      <div className="w-full bg-card rounded-[26px] sticker p-4 flex flex-col items-center gap-3 mt-1">
         <div className="flex items-center gap-3 w-full">
           <div
             className={`w-16 h-16 rounded-full border-2 border-ink flex items-center justify-center shrink-0 ${
@@ -282,7 +282,7 @@ export default function WalletPlayView({
       {mode === "PAPER" && (
         <>
           {/* Real-Math Paper Desk Account Summary */}
-          <div className="w-full bg-white rounded-[24px] sticker p-4 flex flex-col gap-2.5">
+          <div className="w-full bg-card rounded-[24px] sticker p-4 flex flex-col gap-2.5">
             <div className="flex items-center justify-between">
               <div className="font-display font-bold text-[17px]">📊 Real-Time Paper Desk</div>
               <span className="text-[10.5px] font-black px-2 py-0.5 rounded-full bg-aqua border border-ink">
@@ -321,7 +321,7 @@ export default function WalletPlayView({
             </div>
           </div>
 
-          <div className="w-full bg-white rounded-[24px] sticker px-4 py-4">
+          <div className="w-full bg-card rounded-[24px] sticker px-4 py-4">
             <div className="flex justify-between items-center mb-2">
               <div className="font-display font-bold text-[17px]">🎮 Practice 3-Win Challenge</div>
               <div className="text-xs font-extrabold text-muted">
@@ -370,7 +370,7 @@ export default function WalletPlayView({
             </div>
           </div>
 
-          <div className="w-full bg-ink text-white rounded-[24px] sticker p-4 flex flex-col gap-2.5">
+          <div className="w-full bg-night text-white rounded-[24px] sticker p-4 flex flex-col gap-2.5">
             <div className="font-display font-bold text-lg text-lemon">Ready for Real Money?</div>
             <p className="text-xs font-bold text-[#D7D0F5] m-0">
               Switch to the isolated <strong>Real Money Desk</strong> to trade with <strong>0.00% fees on Lighter L2</strong> or 1-Tap on Hyperliquid Unified!
@@ -391,7 +391,7 @@ export default function WalletPlayView({
       {mode === "LIVE" && (
         <>
           {/* Connected Wallet + 4-Venue Live Balances */}
-          <div className="w-full bg-white rounded-[24px] sticker p-4 flex flex-col gap-3">
+          <div className="w-full bg-card rounded-[24px] sticker p-4 flex flex-col gap-3">
             <div className="flex items-center justify-between gap-2">
               <div className="font-display font-bold text-[17px] flex items-center gap-1.5">
                 <Wallet className="w-4 h-4" /> Real Accounts
@@ -502,7 +502,7 @@ export default function WalletPlayView({
                         <button
                           onClick={onClearLighterCreds}
                           title="Remove browser-local Lighter key"
-                          className="w-6 h-6 rounded-full bg-white border border-ink flex items-center justify-center"
+                          className="w-6 h-6 rounded-full bg-card border border-ink flex items-center justify-center"
                         >
                           <Trash2 className="w-3 h-3 text-short-ink" />
                         </button>
@@ -537,7 +537,7 @@ export default function WalletPlayView({
                           value={ltAccIdxDraft}
                           onChange={(e) => setLtAccIdxDraft(e.target.value)}
                           placeholder="Account Index (e.g. 774561)"
-                          className="h-9 px-2.5 rounded-xl border-2 border-ink bg-white font-mono text-xs"
+                          className="h-9 px-2.5 rounded-xl border-2 border-ink bg-card font-mono text-xs"
                         />
                         <input
                           type="number"
@@ -546,7 +546,7 @@ export default function WalletPlayView({
                           value={ltKeyIdxDraft}
                           onChange={(e) => setLtKeyIdxDraft(e.target.value)}
                           placeholder="Key Index (3–254)"
-                          className="h-9 px-2.5 rounded-xl border-2 border-ink bg-white font-mono text-xs"
+                          className="h-9 px-2.5 rounded-xl border-2 border-ink bg-card font-mono text-xs"
                         />
                       </div>
                       <input
@@ -554,7 +554,7 @@ export default function WalletPlayView({
                         value={ltPkDraft}
                         onChange={(e) => setLtPkDraft(e.target.value)}
                         placeholder="Lighter Trading-Only API Key Hex"
-                        className="h-9 px-2.5 rounded-xl border-2 border-ink bg-white font-mono text-xs"
+                        className="h-9 px-2.5 rounded-xl border-2 border-ink bg-card font-mono text-xs"
                       />
                       <button
                         onClick={submitLighterCreds}
@@ -621,7 +621,7 @@ export default function WalletPlayView({
           </div>
 
           {/* Real Non-Custodial Deposit & Withdraw Drawer */}
-          <div className="w-full bg-white rounded-[24px] sticker p-4 flex flex-col gap-3">
+          <div className="w-full bg-card rounded-[24px] sticker p-4 flex flex-col gap-3">
             <div className="flex items-center justify-between">
               <div className="font-display font-bold text-[17px]">Deposit &amp; Withdraw</div>
               <div className="flex gap-1 bg-ground p-1 rounded-full border-2 border-ink">
@@ -674,7 +674,7 @@ export default function WalletPlayView({
                       key={c}
                       onClick={() => setSourceChain(c)}
                       className={`px-3 py-1.5 rounded-full border-2 capitalize ${
-                        sourceChain === c ? "bg-lilac border-ink text-ink" : "bg-white border-ink/20 text-muted"
+                        sourceChain === c ? "bg-lilac border-ink text-ink" : "bg-card border-ink/20 text-muted"
                       }`}
                     >
                       {c} USDC
@@ -701,7 +701,7 @@ export default function WalletPlayView({
                     <button
                       key={v}
                       onClick={() => setAmountStr(String(v))}
-                      className="h-11 px-2.5 rounded-[14px] border-2 border-ink bg-white font-display font-semibold text-xs press"
+                      className="h-11 px-2.5 rounded-[14px] border-2 border-ink bg-card font-display font-semibold text-xs press"
                     >
                       ${v}
                     </button>

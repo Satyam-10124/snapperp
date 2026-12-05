@@ -32,7 +32,7 @@ export default function WalletConnectModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-ink/60 backdrop-blur-[2px] flex items-end sm:items-center justify-center p-3 sm:p-4"
+      className="fixed inset-0 z-50 bg-night/70 backdrop-blur-[2px] flex items-end sm:items-center justify-center p-3 sm:p-4"
       onClick={onClose}
     >
       <div
@@ -52,7 +52,7 @@ export default function WalletConnectModal({
           <button
             onClick={onClose}
             aria-label="Close"
-            className="w-9 h-9 rounded-full bg-white sticker-sm press flex items-center justify-center"
+            className="w-9 h-9 rounded-full bg-card sticker-sm press flex items-center justify-center"
           >
             <X className="w-4 h-4" />
           </button>
@@ -66,7 +66,7 @@ export default function WalletConnectModal({
             className="w-full py-3.5 px-4 rounded-[20px] bg-lemon sticker press flex items-center justify-between gap-2"
           >
             <div className="flex items-center gap-2.5 text-left">
-              <div className="w-10 h-10 rounded-xl bg-white border-2 border-ink flex items-center justify-center shrink-0">
+              <div className="w-10 h-10 rounded-xl bg-card border-2 border-ink flex items-center justify-center shrink-0">
                 <Sparkles className="w-5 h-5 text-ink" />
               </div>
               <div>
@@ -95,7 +95,7 @@ export default function WalletConnectModal({
                 key={w.rdns}
                 disabled={busy}
                 onClick={() => onSelectInjected(w)}
-                className="w-full h-12 py-2 px-3.5 rounded-[16px] bg-white sticker-sm press flex items-center justify-between gap-3"
+                className="w-full h-12 py-2 px-3.5 rounded-[16px] bg-card sticker-sm press flex items-center justify-between gap-3"
               >
                 <div className="flex items-center gap-2.5 min-w-0">
                   {w.icon ? (
@@ -119,7 +119,7 @@ export default function WalletConnectModal({
           <button
             disabled={busy}
             onClick={() => onSelectInjected(undefined)}
-            className="w-full h-12 py-2.5 px-4 rounded-[16px] bg-white sticker-sm press flex items-center justify-between"
+            className="w-full h-12 py-2.5 px-4 rounded-[16px] bg-card sticker-sm press flex items-center justify-between"
           >
             <span className="font-display font-bold text-sm inline-flex items-center gap-2">
               <Wallet className="w-4 h-4" /> Browser Wallet
@@ -137,7 +137,7 @@ export default function WalletConnectModal({
           className="w-full py-2.5 px-3.5 rounded-[16px] bg-aqua sticker-sm press flex items-center justify-between gap-2"
         >
           <div className="flex items-center gap-2.5 text-left">
-            <div className="w-8 h-8 rounded-xl bg-white border-2 border-ink flex items-center justify-center shrink-0">
+            <div className="w-8 h-8 rounded-xl bg-card border-2 border-ink flex items-center justify-center shrink-0">
               <QrCode className="w-4 h-4 text-ink" />
             </div>
             <div>
@@ -150,7 +150,7 @@ export default function WalletConnectModal({
         </button>
 
         {/* Smartphone App Deep Links */}
-        <div className="bg-white rounded-[18px] border-2 border-ink p-2.5 flex flex-col gap-2">
+        <div className="bg-card rounded-[18px] border-2 border-ink p-2.5 flex flex-col gap-2">
           <div className="text-[10.5px] font-extrabold text-muted flex items-center gap-1.5">
             <Smartphone className="w-3.5 h-3.5" /> Or open in external wallet browser:
           </div>

@@ -131,7 +131,7 @@ export default function LiveGuardView({
 
           return (
             <div key={pos.id} className="flex flex-col gap-3">
-              <div className="bg-white rounded-blob sticker p-4 flex flex-col gap-2.5">
+              <div className="bg-card rounded-blob sticker p-4 flex flex-col gap-2.5">
                 <div className="flex justify-between items-center">
                   <div>
                     <div className="text-xs font-extrabold text-muted">
@@ -173,7 +173,7 @@ export default function LiveGuardView({
                 </div>
               </div>
 
-              <div className="bg-white rounded-blob sticker px-4 py-3.5">
+              <div className="bg-card rounded-blob sticker px-4 py-3.5">
                 <div className="flex justify-between items-baseline mb-2">
                   <div className="font-display font-bold text-[16px]">Profit ratchet</div>
                   <div className="text-[11px] font-extrabold text-muted">
@@ -253,7 +253,7 @@ export default function LiveGuardView({
 
           return (
             <div key={`lt-${pos.symbol}`} className="flex flex-col gap-3">
-              <div className="bg-white rounded-blob sticker p-4 flex flex-col gap-2.5">
+              <div className="bg-card rounded-blob sticker p-4 flex flex-col gap-2.5">
                 <div className="flex justify-between items-center">
                   <div>
                     <div className="flex items-center gap-1.5 text-xs font-extrabold text-muted">
@@ -331,7 +331,7 @@ export default function LiveGuardView({
 
           return (
             <div key={pos.coin} className="flex flex-col gap-3">
-              <div className="bg-white rounded-blob sticker p-4 flex flex-col gap-2.5">
+              <div className="bg-card rounded-blob sticker p-4 flex flex-col gap-2.5">
                 <div className="flex justify-between items-center">
                   <div>
                     <div className="text-xs font-extrabold text-muted">

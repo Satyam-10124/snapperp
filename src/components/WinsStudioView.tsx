@@ -116,7 +116,7 @@ export default function WinsStudioView({
   const openUrl = (u: string) => window.open(u, "_blank", "noopener,noreferrer");
 
   return (
-    <div className="min-h-full bg-ink rounded-none lg:rounded-[30px] lg:border-[2.5px] lg:border-ink px-4 sm:px-5 pt-4 pb-28 lg:pb-6 flex flex-col gap-3.5 text-white">
+    <div className="min-h-full bg-night rounded-none lg:rounded-[30px] lg:border-[2.5px] lg:border-ink px-4 sm:px-5 pt-4 pb-28 lg:pb-6 flex flex-col gap-3.5 text-white">
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-2">
           {sharedSnap && (
@@ -182,7 +182,7 @@ export default function WinsStudioView({
           </div>
         )}
         <div className="flex items-center gap-2">
-          <div className="chip bg-white sticker-sm">
+          <div className="chip bg-card sticker-sm">
             <Flame /> {streak} streak
           </div>
           <div className="chip bg-ice sticker-sm text-[#5B4A9E]">
@@ -200,7 +200,7 @@ export default function WinsStudioView({
             ["Size", `${activeTrade.size} ${activeTrade.symbol}`],
             ["Outcome", (activeTrade.reason || activeTrade.status).replace("_", " ")],
           ].map(([k, v]) => (
-            <div key={k} className="bg-white rounded-[14px] px-3 py-2 border border-ink/15">
+            <div key={k} className="bg-card rounded-[14px] px-3 py-2 border border-ink/15">
               <div className="stat-label text-muted">{k}</div>
               <div className="font-display font-semibold text-sm truncate">{v}</div>
             </div>

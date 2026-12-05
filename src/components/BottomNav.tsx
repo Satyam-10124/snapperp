@@ -57,7 +57,7 @@ export default function BottomNav({
 }) {
   return (
     <nav
-      className="fixed left-3 right-3 bottom-3.5 mx-auto max-w-[430px] h-[64px] bg-ink rounded-[22px] flex items-center justify-around z-30 border-2 border-ink lg:hidden"
+      className="fixed left-3 right-3 bottom-3.5 mx-auto max-w-[430px] h-[64px] bg-night rounded-[22px] flex items-center justify-around z-30 border-2 border-night dark:border-line/30 lg:hidden"
       style={{ boxShadow: "0 10px 26px rgba(22, 18, 43, 0.34)" }}
       aria-label="Main navigation"
     >

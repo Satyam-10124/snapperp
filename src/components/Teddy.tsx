@@ -2,14 +2,68 @@
 // mood: "idle" | "happy" | "guard" | "hype" | "sad" | "rich"
 
 export type TeddyMood = "idle" | "happy" | "guard" | "hype" | "sad" | "rich";
+/** Cosmetic only. Unlocked by level: 2 beanie, 3 headset, 4 shades, 5 crown. */
+export type TeddyOutfit = "none" | "beanie" | "headset" | "shades" | "crown";
+export const OUTFITS: { level: number; outfit: TeddyOutfit; name: string }[] = [
+  { level: 1, outfit: "none", name: "Fresh cub" },
+  { level: 2, outfit: "beanie", name: "Wall-watch beanie" },
+  { level: 3, outfit: "headset", name: "Scalper headset" },
+  { level: 4, outfit: "shades", name: "Ratchet shades" },
+  { level: 5, outfit: "crown", name: "HyperWhale crown" },
+];
+export const outfitForLevel = (level: number): TeddyOutfit =>
+  [...OUTFITS].reverse().find((o) => level >= o.level)?.outfit ?? "none";
+
+function Outfit({ outfit }: { outfit: TeddyOutfit }) {
+  const ink = "#16122B";
+  if (outfit === "beanie")
+    return (
+      <g>
+        <path d="M10.5 25Q11 6.5 32 6.5T53.5 25Z" fill="#97FCE4" stroke={ink} strokeWidth="2.2" strokeLinejoin="round" />
+        <rect x="9" y="20.5" width="46" height="7" rx="3.5" fill="#FFE45C" stroke={ink} strokeWidth="2" />
+        <circle cx="32" cy="5.5" r="4.2" fill="#FF7A7A" stroke={ink} strokeWidth="1.8" />
+      </g>
+    );
+  if (outfit === "headset")
+    return (
+      <g>
+        <path d="M10 30Q10 7 32 7T54 30" fill="none" stroke={ink} strokeWidth="4" strokeLinecap="round" />
+        <rect x="4.5" y="25" width="9" height="13" rx="4" fill="#FF7A7A" stroke={ink} strokeWidth="2" />
+        <rect x="50.5" y="25" width="9" height="13" rx="4" fill="#FF7A7A" stroke={ink} strokeWidth="2" />
+        <path d="M9 38Q10 50 22 50.5" fill="none" stroke={ink} strokeWidth="2" strokeLinecap="round" />
+        <circle cx="23" cy="50.5" r="2.4" fill={ink} />
+      </g>
+    );
+  if (outfit === "shades")
+    return (
+      <g>
+        <rect x="16" y="11.5" width="13" height="7.5" rx="3.5" fill={ink} />
+        <rect x="35" y="11.5" width="13" height="7.5" rx="3.5" fill={ink} />
+        <path d="M29 14.5h6" stroke={ink} strokeWidth="2.2" />
+        <path d="M18.5 13.5l3 3M37.5 13.5l3 3" stroke="#97FCE4" strokeWidth="1.5" strokeLinecap="round" />
+      </g>
+    );
+  if (outfit === "crown")
+    return (
+      <g>
+        <path d="M20 14L21.5 2.5 27 9 32 0.8 37 9 42.5 2.5 44 14Z" fill="#FFE45C" stroke={ink} strokeWidth="2" strokeLinejoin="round" />
+        <circle cx="32" cy="10" r="1.8" fill="#FF7A7A" />
+        <circle cx="25" cy="11.2" r="1.3" fill="#97FCE4" />
+        <circle cx="39" cy="11.2" r="1.3" fill="#97FCE4" />
+      </g>
+    );
+  return null;
+}
 
 export default function Teddy({
   size = 44,
   mood = "idle",
+  outfit = "none",
   className = "",
 }: {
   size?: number;
   mood?: TeddyMood;
+  outfit?: TeddyOutfit;
   className?: string;
 }) {
   const renderEyes = () => {
@@ -79,7 +133,7 @@ export default function Teddy({
   };
 
   return (
-    <svg width={size} height={size} viewBox="0 0 64 64" className={className} aria-hidden="true">
+    <svg width={size} height={size} viewBox="0 0 64 64" className={`ted ${className}`} aria-hidden="true" overflow="visible">
       {/* Ears */}
       <circle cx="15" cy="16" r="10" fill="#B9824F" stroke="#16122B" strokeWidth="2.2" />
       <circle cx="49" cy="16" r="10" fill="#B9824F" stroke="#16122B" strokeWidth="2.2" />
@@ -104,6 +158,8 @@ export default function Teddy({
       {/* Rosy cheeks */}
       <circle cx="17.5" cy="40" r="3.6" fill="#F2A7A0" opacity=".88" />
       <circle cx="46.5" cy="40" r="3.6" fill="#F2A7A0" opacity=".88" />
+
+      <Outfit outfit={outfit} />
 
       {/* Guard shield badge */}
       {mood === "guard" && (

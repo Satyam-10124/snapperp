@@ -12,13 +12,16 @@ import {
 } from "./lib/wall-scanner";
 import {
   closeDbSnap,
+  clearSessionToken,
   createDbSnap,
+  fetchLoginMessage,
   fetchLeaderboard,
   fetchPublicSnap,
   fetchRecentGlobalSnaps,
   getOrCreateGuestId,
   lockDbSnapBe,
   resetDbPaper,
+  sessionIsWallet,
   syncDbSession,
   updateDbHandle,
   type DbSnapRecord,
@@ -85,6 +88,12 @@ import CandleChart from "./components/CandleChart";
 import TradingTablesView from "./components/TradingTablesView";
 import WalletConnectModal from "./components/WalletConnectModal";
 import PrivySyncBridge, { type PrivyBridgeControls } from "./components/PrivySyncBridge";
+import { LevelChip, QuestHUD, XpWatcher } from "./components/GameHUD";
+import { StickerBook, TalkingTed, ThemeToggle, useTheme } from "./components/CuteBits";
+import Onboarding, { needsOnboarding } from "./components/Onboarding";
+import { PRACTICE_WINS_TO_UNLOCK, TiltPause, lessonFor, practiceWins, tiltPauseUntil } from "./components/HabitBits";
+import { outfitForLevel } from "./components/Teddy";
+import { getLevelInfo } from "./lib/paper-engine";
 
 const CONFETTI_COLORS = ["#3DDC97", "#FFE45C", "#97FCE4", "#FF7A7A", "#E4DBFF"];
 const HAS_PRIVY = Boolean(import.meta.env.VITE_PRIVY_APP_ID);
@@ -109,6 +118,10 @@ export function App() {
   });
   const [riskUsd, setRiskUsd] = useState<number>(2);
   const [sfxOn, setSfxOn] = useState<boolean>(true);
+  const { theme, toggle: toggleTheme } = useTheme();
+  const [showOnboarding, setShowOnboarding] = useState<boolean>(() => needsOnboarding());
+  const [tiltPause, setTiltPause] = useState<{ until: number; plan: ComputedScalpPlan } | null>(null);
+  const tiltOverrideUntilRef = useRef(0);
   const [selectedSymbol, setSelectedSymbol] = useState<string>("HYPE");
   const [selectedReceiptId, setSelectedReceiptId] = useState<string | null>(null);
   const [sharedSnap, setSharedSnap] = useState<DbSnapRecord | null>(null);
@@ -149,6 +162,7 @@ export function App() {
 
   // SQLite DB-backed User Profile & Snaps
   const [dbUser, setDbUser] = useState<DbUserProfile | null>(null);
+  const sessionRef = useRef<SessionPayload | null>(null);
   const [openSnaps, setOpenSnaps] = useState<DbSnapRecord[]>([]);
   const [closedSnaps, setClosedSnaps] = useState<DbSnapRecord[]>([]);
   const [leaderboard, setLeaderboard] = useState<LeaderboardResponse | null>(null);
@@ -206,7 +220,39 @@ export function App() {
     setOpenSnaps(sess.openSnaps);
     setClosedSnaps(sess.closedSnaps);
     openSnapsRef.current = sess.openSnaps;
+    sessionRef.current = sess;
   }, []);
+
+  /**
+   * Prove wallet ownership once (free signature, no gas), then the server issues a 30-day session.
+   * Returns true when the session belongs to this wallet. Never throws.
+   */
+  const ensureWalletSession = useCallback(
+    async (ws: ConnectedWalletSession, opts: { silent?: boolean } = {}): Promise<boolean> => {
+      if (sessionIsWallet(sessionRef.current, ws.address)) return true;
+      try {
+        const message = await fetchLoginMessage(ws.address);
+        const signature = await ws.walletClient.signMessage({ account: ws.address as Address, message });
+        const synced = await syncDbSession({
+          walletAddress: ws.address,
+          signature,
+          referredBy: localStorage.getItem("snapperp_ref_by"),
+        });
+        if (!synced || !sessionIsWallet(synced, ws.address)) throw new Error("Sign-in failed");
+        applySession(synced);
+        return true;
+      } catch (e: unknown) {
+        if (!opts.silent) {
+          const msg = (e as Error)?.message || "";
+          toast(/reject|denied|cancel/i.test(msg) ? "Sign-in skipped. Practice still works." : "Wallet sign-in failed, try again.", {
+            description: "Signing is free and can't move funds. It keeps your real-trade history yours.",
+          });
+        }
+        return false;
+      }
+    },
+    [applySession]
+  );
 
   // Strict dataset separation: Leaderboard & Live Tape always fetch ONLY the active mode's dataset!
   const refreshGlobalTables = useCallback(
@@ -255,15 +301,8 @@ export function App() {
           if (Date.now() - s.openedAt < 8_000) continue;
           if (autoClosingIdsRef.current.has(s.id)) continue;
           autoClosingIdsRef.current.add(s.id);
-          fetchRealTradeSettlement(addr, s.symbol, s.openedAt, s.entryPx, midsRef.current[s.symbol] || s.entryPx)
-            .then((settle) =>
-              closeDbSnap(s.id, settle.exitPx, settle.grossPnlUsd > 0 ? "TP_HIT" : "SL_HIT", {
-                entryPxOverride: settle.entryPx,
-                grossPnlUsd: settle.grossPnlUsd,
-                feeUsd: settle.feeUsd,
-                pnlUsdOverride: settle.netPnlUsd,
-              })
-            )
+          // Server settles from Hyperliquid fills; if fills aren't indexed yet it returns 409 and we retry next poll.
+          closeDbSnap(s.id, midsRef.current[s.symbol] || s.entryPx, "MANUAL")
             .then((r) => {
               if (r) {
                 applySession(r.session);
@@ -293,17 +332,10 @@ export function App() {
       if (!session) return;
       setWalletSession(session);
       setConnectModalOpen(false);
-      const guestId = getOrCreateGuestId();
-      const ref = localStorage.getItem("snapperp_ref_by");
-      const synced = await syncDbSession({
-        walletAddress: session.address,
-        guestId,
-        referredBy: ref,
-      });
-      applySession(synced);
+      await ensureWalletSession(session);
       refreshAccountAndChains(session.address);
     },
-    [applySession, refreshAccountAndChains]
+    [ensureWalletSession, refreshAccountAndChains]
   );
 
   // Boot: Telegram expand, EIP-6963 discovery, silent wallet session restore, & DB sync
@@ -340,23 +372,25 @@ export function App() {
 
     const guestId = getOrCreateGuestId();
     restoreWalletSession().then(async (restored) => {
+      // The stored token (if any) identifies the user; no wallet popup on page load.
+      const synced = await syncDbSession({ guestId, referredBy: refCode });
+      applySession(synced);
       if (restored) {
         setWalletSession(restored);
-        const synced = await syncDbSession({
-          walletAddress: restored.address,
-          guestId,
-          referredBy: refCode,
-        });
-        applySession(synced);
         refreshAccountAndChains(restored.address);
-      } else {
-        const synced = await syncDbSession({ guestId, referredBy: refCode });
-        applySession(synced);
+        if (!sessionIsWallet(synced, restored.address)) {
+          toast("Sign in to sync your real trades", {
+            description: "One free signature. It can't move funds.",
+            action: { label: "Sign in", onClick: () => void ensureWalletSession(restored) },
+            duration: 10_000,
+          });
+        }
       }
       refreshGlobalTables();
     });
 
     return () => stopDiscovery();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [applySession, refreshAccountAndChains, refreshGlobalTables]);
 
   // Listen for live account switches / disconnects on active EIP-1193 provider
@@ -389,12 +423,8 @@ export function App() {
         }),
       };
       setWalletSession(nextSession);
-      const synced = await syncDbSession({
-        walletAddress: nextAddr,
-        guestId: getOrCreateGuestId(),
-      });
-      applySession(synced);
       refreshAccountAndChains(nextAddr);
+      void ensureWalletSession(nextSession);
       toast(`Switched wallet to ${shortAddr(nextAddr)}`);
     };
 
@@ -411,7 +441,7 @@ export function App() {
       prov.removeListener?.("accountsChanged", onAccountsChanged);
       prov.removeListener?.("disconnect", onDisconnect);
     };
-  }, [walletSession, applySession, refreshAccountAndChains]);
+  }, [walletSession, applySession, refreshAccountAndChains, ensureWalletSession]);
 
   const pxDecimalsMap = useMemo(() => {
     const map: Record<string, number> = {};
@@ -540,14 +570,7 @@ export function App() {
     setWalletSession(session);
     setConnectModalOpen(false);
     playSfx("pop", sfxOn);
-    const guestId = getOrCreateGuestId();
-    const ref = localStorage.getItem("snapperp_ref_by");
-    const synced = await syncDbSession({
-      walletAddress: session.address,
-      guestId,
-      referredBy: ref,
-    });
-    applySession(synced);
+    await ensureWalletSession(session);
     toast.success(`Connected ${session.walletName} (${shortAddr(session.address)})!`);
     await Promise.all([refreshAccountAndChains(session.address), refreshGlobalTables(mode)]);
   }
@@ -587,6 +610,7 @@ export function App() {
     setLighterAccount(null);
     setChainBalances(null);
     setHlFills([]);
+    clearSessionToken();
     const synced = await syncDbSession({ guestId: getOrCreateGuestId() });
     applySession(synced);
     toast("Disconnected cleanly.");
@@ -742,13 +766,19 @@ export function App() {
   }
 
   // Execute scalp (Practice OR Real Lighter 0%-Fee OR Real Hyperliquid L1!)
-  async function handleSnap(plan: ComputedScalpPlan) {
+  async function handleSnap(plan: ComputedScalpPlan, opts: { skipTilt?: boolean } = {}) {
     if (busySnap) return;
+    // Anti-tilt: 2 losses inside 30 min → suggest a 10-minute breather (user can override once).
+    const pauseUntil = tiltPauseUntil(closedSnaps);
+    if (!opts.skipTilt && pauseUntil && Date.now() > tiltOverrideUntilRef.current) {
+      setTiltPause({ until: pauseUntil, plan });
+      return;
+    }
     setBusySnap(true);
     try {
       let activeUser = dbUser;
       if (!activeUser) {
-        const s = await syncDbSession({ walletAddress, guestId: getOrCreateGuestId() });
+        const s = await syncDbSession({ guestId: getOrCreateGuestId() });
         applySession(s);
         activeUser = s?.user || null;
       }
@@ -786,11 +816,14 @@ export function App() {
       }
 
       // REAL MONEY MODE — STRICTLY SEPARATED FROM PRACTICE!
-      if (!walletAddress) {
+      if (!walletAddress || !walletSession) {
         toast("Login with Privy or connect your wallet to trade real USDC!");
         setConnectModalOpen(true);
         return;
       }
+      // Real trades are only placed once the session is provably this wallet's, so every fill gets recorded.
+      if (!(await ensureWalletSession(walletSession))) return;
+      activeUser = sessionRef.current?.user || activeUser;
 
       if (liveVenue === "lighter") {
         if (!lighterCreds) {
@@ -891,13 +924,17 @@ export function App() {
 
   async function handleClosePaper(id: string, exitPx: number) {
     const r = await closeDbSnap(id, exitPx, "MANUAL");
+    if (!r) {
+      toast.error("Couldn't close right now. Your position is unchanged, tap again in a few seconds.");
+      return;
+    }
     if (r) {
       applySession(r.session);
       refreshGlobalTables("PAPER");
       if (r.snap.pnlUsd > 0) {
         playSfx("win", sfxOn);
         confetti({ particleCount: 95, spread: 82, origin: { y: 0.7 }, colors: CONFETTI_COLORS });
-        toast.success(`Practice banked ${fmtPnl(r.snap.pnlUsd)}! 🧸`);
+        toast.success(`Practice banked ${fmtPnl(r.snap.pnlUsd)}! 🧸`, { description: lessonFor(r.snap) });
         setSharedSnap(null);
         setSelectedReceiptId(r.snap.id);
         setTab("wins");
@@ -944,12 +981,8 @@ export function App() {
         avgExitPx
       );
       if (matching) {
-        const closed = await closeDbSnap(matching.id, settle.exitPx, "MANUAL", {
-          entryPxOverride: settle.entryPx,
-          grossPnlUsd: settle.grossPnlUsd,
-          feeUsd: settle.feeUsd,
-          pnlUsdOverride: settle.netPnlUsd,
-        });
+        // The server re-reads your fills from Hyperliquid; the numbers on the receipt are its own.
+        const closed = await closeDbSnap(matching.id, settle.exitPx, "MANUAL");
         if (closed) {
           applySession(closed.session);
           setSharedSnap(null);
@@ -1017,12 +1050,8 @@ export function App() {
         (s) => s.mode === "LIVE" && s.venue === "lighter" && s.symbol === pos.symbol
       );
       if (matching) {
-        const closed = await closeDbSnap(matching.id, exitPx, "MANUAL", {
-          entryPxOverride: pos.avgEntry,
-          grossPnlUsd: pnlUsd,
-          feeUsd: 0,
-          pnlUsdOverride: pnlUsd,
-        });
+        // Server settles from Lighter's realized PnL for this market (verified), never from these numbers.
+        const closed = await closeDbSnap(matching.id, exitPx, "MANUAL");
         if (closed) {
           applySession(closed.session);
           setSharedSnap(null);
@@ -1086,11 +1115,31 @@ export function App() {
   const isMobileWinsDark = tab === "wins";
   const isLiveMode = mode === "LIVE";
 
+  // Practice → real money: 3 practice wins first. Anyone who already trades real money (history or funds) skips it.
+  const practiceWinCount = practiceWins(closedSnaps);
+  const liveUnlocked =
+    practiceWinCount >= PRACTICE_WINS_TO_UNLOCK ||
+    closedSnaps.some((s) => s.mode === "LIVE") ||
+    openSnaps.some((s) => s.mode === "LIVE") ||
+    totalRealEquityUsd > 0.5;
+  const gatedSetMode = (m: "PAPER" | "LIVE") => {
+    if (m === "LIVE" && !liveUnlocked) {
+      const left = PRACTICE_WINS_TO_UNLOCK - practiceWinCount;
+      toast(`Win ${left} more practice snap${left === 1 ? "" : "s"} to unlock real USDC 🔒`, {
+        description: "Ted wants to see your plan work with play money first.",
+      });
+      setMode("PAPER");
+      return;
+    }
+    setMode(m);
+  };
+  const tedOutfit = outfitForLevel(getLevelInfo(dbUser?.xp ?? 0).level);
+
   return (
     <div
       className={`min-h-full w-full overflow-x-clip transition-colors duration-200 ${
         isMobileWinsDark
-          ? "bg-ink lg:bg-transparent"
+          ? "bg-night lg:bg-transparent"
           : isLiveMode
             ? "live-desk-bg"
             : "practice-arena-bg"
@@ -1106,7 +1155,7 @@ export function App() {
       {/* UNMISTAKABLE TOP MODE ISOLATION RIBBON (1-line crisp on phones & desktop!) */}
       <div
         className={`w-full border-b-[2.5px] border-ink px-3 py-1.5 text-[11px] sm:text-[11.5px] font-black flex items-center justify-between sm:justify-center gap-2 ${
-          isLiveMode ? "bg-ink text-white" : "bg-lemon text-ink"
+          isLiveMode ? "bg-night text-white" : "bg-lemon text-ink"
         }`}
       >
         <span className="inline-flex items-center gap-1.5 truncate">
@@ -1126,12 +1175,12 @@ export function App() {
           )}
         </span>
         <button
-          onClick={() => setMode(isLiveMode ? "PAPER" : "LIVE")}
+          onClick={() => gatedSetMode(isLiveMode ? "PAPER" : "LIVE")}
           className={`shrink-0 px-2.5 py-0.5 rounded-full border-2 border-ink text-[10.5px] font-black press ${
-            isLiveMode ? "bg-lemon text-ink" : "bg-ink text-long"
+            isLiveMode ? "bg-lemon text-ink" : "bg-night text-long"
           }`}
         >
-          {isLiveMode ? "Practice" : "Real USDC →"}
+          {isLiveMode ? "Practice" : liveUnlocked ? "Real USDC →" : `Real USDC 🔒 ${Math.min(practiceWinCount, PRACTICE_WINS_TO_UNLOCK)}/${PRACTICE_WINS_TO_UNLOCK}`}
         </button>
       </div>
 
@@ -1144,13 +1193,7 @@ export function App() {
         >
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2.5">
-              <button
-                onClick={() => setTab("cards")}
-                className="bg-transparent border-0 p-0 active:scale-95 transition-transform"
-                aria-label="Home"
-              >
-                <Teddy size={46} mood={headerMood} />
-              </button>
+              <TalkingTed mood={headerMood} outfit={tedOutfit} onClick={() => setTab("cards")} />
               <div>
                 <div className="font-display font-bold text-[22px] leading-none tracking-tight flex items-center gap-2">
                   SnapPerp
@@ -1162,16 +1205,16 @@ export function App() {
                     {isLiveMode ? "REAL DESK" : "PRACTICE"}
                   </span>
                 </div>
-                <div className="text-[11.5px] text-muted font-extrabold mt-0.5">
+                <div className="text-[11.5px] text-muted font-extrabold mt-0.5 whitespace-nowrap truncate max-w-[150px] sm:max-w-none">
                   {isLiveMode
                     ? `${dbUser?.handle || "Trader"} · LT $${(lighterAccount?.collateral ?? 0).toFixed(2)} · HL $${(hlAccount?.accountValue ?? 0).toFixed(2)}`
-                    : `${dbUser?.handle || "Cub"} · $${(dbUser?.paperCash ?? 1000).toFixed(0)} play USDC`}
+                    : `$${(dbUser?.paperCash ?? 1000).toFixed(0)} play · ${dbUser?.handle || "Cub"}`}
                 </div>
               </div>
             </div>
 
             {/* Desktop Center Nav Pills */}
-            <div className="hidden lg:flex items-center gap-1.5 bg-white p-1.5 rounded-full border-[2.5px] border-ink shadow-[4px_4px_0_#16122b]">
+            <div className="hidden lg:flex items-center gap-1.5 bg-card p-1.5 rounded-full border-[2.5px] border-ink shadow-[4px_4px_0_rgb(var(--c-shadow))]">
               {[
                 { id: "cards" as const, label: isLiveMode ? "Trade" : "Practice" },
                 { id: "live" as const, label: liveCount > 0 ? `Open (${liveCount})` : "Open" },
@@ -1195,10 +1238,11 @@ export function App() {
             </div>
 
             <div className="flex items-center gap-1.5">
+              <ThemeToggle theme={theme} onToggle={toggleTheme} />
               <button
                 onClick={() => setSfxOn((s) => !s)}
                 title={sfxOn ? "Mute sounds" : "Enable sounds"}
-                className="w-9 h-9 rounded-full bg-white sticker-sm press flex items-center justify-center"
+                className="w-9 h-9 rounded-full bg-card sticker-sm press flex items-center justify-center"
               >
                 {sfxOn ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4 text-muted" />}
               </button>
@@ -1209,7 +1253,7 @@ export function App() {
           {/* Mobile / Quick Status Chips */}
           <div className="flex items-center gap-1.5 pt-2.5 overflow-x-auto no-scrollbar">
             {walletAddress ? (
-              <button onClick={() => setTab("wallet")} className="chip bg-white font-mono text-[11px] press">
+              <button onClick={() => setTab("wallet")} className="chip bg-card font-mono text-[11px] press">
                 {walletSession?.walletName ? `${walletSession.walletName} · ` : ""}
                 {shortAddr(walletAddress)}
               </button>
@@ -1224,7 +1268,7 @@ export function App() {
             )}
 
             {isLiveMode && (
-              <div className="inline-flex items-center gap-1 bg-white p-0.5 rounded-full border-2 border-ink shrink-0">
+              <div className="inline-flex items-center gap-1 bg-card p-0.5 rounded-full border-2 border-ink shrink-0">
                 <button
                   onClick={() => {
                     userPickedVenueRef.current = true;
@@ -1250,11 +1294,15 @@ export function App() {
               </div>
             )}
 
-            <button onClick={() => setTab("wallet")} className="chip bg-white ml-auto press">
-              {(dbUser?.xp ?? 120).toLocaleString()} XP
-            </button>
+            <LevelChip xp={dbUser?.xp ?? 0} onClick={() => setTab("wallet")} />
           </div>
         </header>
+
+        {tab === "cards" && (
+          <div className="px-4 sm:px-5 lg:px-0 pt-0.5 pb-1 lg:max-w-[420px]">
+            <QuestHUD closed={closedSnaps.filter((s) => s.mode === mode)} streak={dbUser?.streak ?? 0} />
+          </div>
+        )}
 
         {/* Responsive 2-Column Desktop Studio / Single-Column Mobile App */}
         <main className="lg:grid lg:grid-cols-[420px_minmax(0,1fr)] lg:gap-6 lg:items-start lg:pt-2">
@@ -1386,7 +1434,7 @@ export function App() {
             {tab === "wallet" && (
               <WalletPlayView
                 mode={mode}
-                setMode={setMode}
+                setMode={gatedSetMode}
                 user={dbUser}
                 openPaperSnaps={paperOpens}
                 mids={mids}
@@ -1436,6 +1484,18 @@ export function App() {
                 }}
                 onGoCards={() => setTab("cards")}
               />
+            )}
+            {tab === "wallet" && (
+              <div className="px-4 sm:px-5 lg:px-0 pt-3 pb-28 lg:pb-0">
+                <StickerBook
+                  closed={closedSnaps}
+                  xp={dbUser?.xp ?? 0}
+                  userId={dbUser?.id}
+                  bestStreak={dbUser?.bestStreak ?? 0}
+                  totalClosed={(dbUser?.winsCount ?? 0) + (dbUser?.lossesCount ?? 0)}
+                  totalWins={dbUser?.winsCount ?? 0}
+                />
+              </div>
             )}
           </section>
 
@@ -1507,17 +1567,32 @@ export function App() {
           onSelectWalletConnect={handleSelectWalletConnect}
         />
 
+        <XpWatcher xp={dbUser?.xp} />
+        {showOnboarding && <Onboarding onDone={() => setShowOnboarding(false)} />}
+        {tiltPause && (
+          <TiltPause
+            until={tiltPause.until}
+            onBreak={() => setTiltPause(null)}
+            onOverride={() => {
+              const p = tiltPause.plan;
+              tiltOverrideUntilRef.current = tiltPause.until;
+              setTiltPause(null);
+              void handleSnap(p, { skipTilt: true });
+            }}
+          />
+        )}
+
         <Toaster
           position="top-center"
           toastOptions={{
             style: {
-              border: "2.5px solid #16122B",
-              boxShadow: "4px 4px 0 #16122B",
+              border: "2.5px solid rgb(var(--c-line))",
+              boxShadow: "4px 4px 0 rgb(var(--c-shadow))",
               borderRadius: 18,
               fontFamily: "Nunito, system-ui, sans-serif",
               fontWeight: 800,
-              color: "#16122B",
-              background: "#FFFFFF",
+              color: "rgb(var(--c-ink))",
+              background: "rgb(var(--c-card))",
             },
           }}
         />

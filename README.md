@@ -25,6 +25,25 @@
   - **1-Tap Zero-Popup Session Agent** (`approveAgent` — trading-only ephemeral key stored strictly in browser `sessionStorage`, can never withdraw) + native **Hyperliquid Builder Codes** (`3 bps`) & **Referral Binding**.
   - Built-in non-custodial **Deposit & Withdraw**: Base/Arbitrum USDC → **Lighter L2** (`$0` deposit fee, `~$0.02` Relay) or **Hyperliquid Perps**, plus direct `withdraw3` back to Arbitrum.
 
+## What's new in v5.3: trust layer + play layer
+
+**Trust (server-side, nothing is taken from the browser on faith)**
+- Wallet sign-in: one free signature (nonce message) proves the wallet; the server issues a 30-day HMAC session token. Every write derives the user from that token, never from `userId` in the body.
+- PnL is computed by the server: practice closes at the server mid (TP/SL honoured within 0.2%), Hyperliquid closes from your own `userFillsByTime`, Lighter closes from the account's realized PnL for that market. Receipts carry `verified`.
+- Owner-only closes and stop moves, server-generated snap ids, price/side validation, max 3 open practice snaps.
+- Real-money leaderboard counts verified trades only and ranks by average R (min 5 closed), not raw PnL.
+- Public endpoints mask user ids; per-IP rate limits (auth, writes, Lighter relay); the Lighter signer process gets a minimal env with no server secrets; upstream outages return 503 "nothing changed".
+
+**Signals**
+- Grades instead of fake percentages: `A+`, `B`, `WAIT` (no trade), `BLOCKED`. Real money only on A+/B.
+- Fear & Greed now feeds the score (small, contrarian, crypto only). Kalshi/Polymarket are shown as context, not scored.
+- US session window uses New York time (DST-aware) instead of a fixed IST offset.
+
+**Play**
+- Day/night themes (follows Telegram/OS until you pick), TradingView chart re-skins live.
+- Ted: level outfits (beanie → headset → shades → crown), tap-for-tip speech bubble.
+- Honey-jar daily goal + quests, level chip with XP bar, level-up celebration, sticker book (12 achievements from your own trades), first-run onboarding, anti-tilt breather, 3 practice wins to unlock real money (skipped if you already trade real money).
+
 ## Quick Start
 
 ```bash
