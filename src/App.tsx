@@ -4,11 +4,13 @@ import { Toaster, toast } from "sonner";
 import { Volume2, VolumeX } from "lucide-react";
 import type { Address } from "viem";
 import {
+  buildAssetPlaybookVariants,
   buildScalpPlan,
   fetchLiveWallSnapshots,
   type ComputedScalpPlan,
   type MacroRegimeSnapshot,
   type MarketWallSnapshot,
+  type PlaybookVariantId,
 } from "./lib/wall-scanner";
 import {
   closeDbSnap,
@@ -111,6 +113,7 @@ export function App() {
   });
   const [riskUsd, setRiskUsd] = useState<number>(5);
   const [targetR, setTargetR] = useState<number>(2.25);
+  const [variantId, setVariantId] = useState<PlaybookVariantId>("flagship");
   const [wsConnected, setWsConnected] = useState<boolean>(false);
   const [autoBeEnabled, setAutoBeEnabled] = useState<boolean>(() => {
     try {
@@ -757,10 +760,36 @@ export function App() {
       playSfx("win", sfxOn);
       toast.success(
         isNewAccount
-          ? `✨ Sent $${amountUsd} via Lighter CCTP ($0 fee)! Auto-creating your free Lighter L2 account (~2–5 min) · tx ${txHash.slice(0, 8)}…`
+          ? `✨ Sent $${amountUsd} via Lighter CCTP ($0 fee)! Auto-creating your free Lighter L2 account (~1–3 min) · auto-checking balance…`
           : `Deposited $${amountUsd} → ${destination === "lighter" ? "Lighter" : "Hyperliquid"} (~$${feeUsd} fee) · tx ${txHash.slice(0, 8)}…`
       );
       setTimeout(() => refreshAccountAndChains(walletAddress), 5000);
+      if (isNewAccount) {
+        // Live CCTP Auto-Arrival Poller (every 15s for 6 min) so user gets instant confetti when $5 lands!
+        const startBal = lighterAccount?.available ?? 0;
+        let polls = 0;
+        const pollId = window.setInterval(async () => {
+          polls++;
+          if (polls > 24) {
+            window.clearInterval(pollId);
+            return;
+          }
+          try {
+            const acc = await fetchLiveLighterAccount(walletAddress);
+            if (acc.found && acc.available > startBal + 0.5) {
+              window.clearInterval(pollId);
+              setLighterAccount(acc);
+              playSfx("win", sfxOn);
+              confetti({ particleCount: 80, spread: 75, origin: { y: 0.65 }, colors: CONFETTI_COLORS });
+              toast.success(
+                `🎉 $${acc.available.toFixed(2)} arrived on your new Lighter #${acc.accountIndex} account! Tap Enable 0% to trade fee-free!`
+              );
+            }
+          } catch {
+            // ignore transient network hiccup
+          }
+        }, 15_000);
+      }
     } catch (e: unknown) {
       toast.error((e as Error)?.message || "Relay deposit failed");
     } finally {
@@ -1140,8 +1169,13 @@ export function App() {
         ? Math.max(12, activeVenueFreeUsd * Math.min(activeMarket.maxLeverage || 10, 8) * 0.85)
         : undefined;
     const feeBpsRt = mode === "LIVE" && liveVenue === "hyperliquid" ? 8.64 : 0;
+    if (variantId !== "flagship") {
+      const variants = buildAssetPlaybookVariants(activeMarket, riskUsd, maxCap, feeBpsRt);
+      const found = variants.find((v) => v.id === variantId);
+      if (found) return found.plan;
+    }
     return buildScalpPlan(activeMarket, riskUsd, maxCap, { targetR, feeBpsRoundTrip: feeBpsRt });
-  }, [activeMarket, riskUsd, targetR, mode, liveVenue, activeVenueFreeUsd]);
+  }, [activeMarket, riskUsd, targetR, variantId, mode, liveVenue, activeVenueFreeUsd]);
 
   // Opt-In Sub-100ms Auto-Guard BE+ Ratchet for LIVE Hyperliquid & Lighter Positions!
   useEffect(() => {
@@ -1435,7 +1469,7 @@ export function App() {
                           entryPx={activeChartPlan.entryPx}
                           slPx={activeChartPlan.slPx}
                           tpPx={activeChartPlan.tpPx}
-                          side={activeMarket.side}
+                          side={activeChartPlan.market.side}
                           wsLive={wsConnected}
                           compact
                         />
@@ -1459,6 +1493,8 @@ export function App() {
                     setRiskUsd={setRiskUsd}
                     targetR={targetR}
                     setTargetR={setTargetR}
+                    variantId={variantId}
+                    setVariantId={setVariantId}
                     busy={busySnap || busyAction === "lt-onetap"}
                     onSnap={handleSnap}
                     onRefresh={refreshWalls}
@@ -1616,7 +1652,7 @@ export function App() {
                 entryPx={activeChartPlan.entryPx}
                 slPx={activeChartPlan.slPx}
                 tpPx={activeChartPlan.tpPx}
-                side={activeMarket.side}
+                side={activeChartPlan.market.side}
                 wsLive={wsConnected}
               />
             )}
@@ -1660,16 +1696,22 @@ export function App() {
           privyAvailable={HAS_PRIVY}
           privyReady={Boolean(privyControls?.ready)}
           busy={busyAction === "connect"}
-          onPrivyLogin={() => {
+          onPrivyLogin={(method) => {
             if (!privyControls?.ready) {
               toast("Privy is initializing… try again in a second or use WalletConnect!");
               return;
             }
             setConnectModalOpen(false);
             try {
-              privyControls.login();
+              if (method === "google") {
+                privyControls.login({ loginMethods: ["google"] });
+              } else if (method === "email") {
+                privyControls.login({ loginMethods: ["email", "passkey", "apple"] });
+              } else {
+                privyControls.login();
+              }
             } catch (e: unknown) {
-              toast.error((e as Error)?.message || "Privy login failed — verify snapperp.tech is whitelisted in Privy Dashboard.");
+              toast.error((e as Error)?.message || "Privy login failed — verify Google & snapperp.tech are enabled in Privy Dashboard.");
             }
           }}
           onSelectInjected={handleSelectInjected}

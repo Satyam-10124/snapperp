@@ -2,12 +2,14 @@ import { useEffect, useState, type ReactNode } from "react";
 import { AnimatePresence, motion, useMotionValue, useTransform } from "motion/react";
 import { RefreshCw, Sparkles, Info, CandlestickChart, ChevronRight, Zap, ShieldAlert } from "lucide-react";
 import {
+  buildAssetPlaybookVariants,
   buildScalpPlan,
   buildSmartRiskPresets,
   formatShortUsd,
   type AssetCategory,
   type ComputedScalpPlan,
   type MarketWallSnapshot,
+  type PlaybookVariantId,
 } from "../lib/wall-scanner";
 import WallMeter from "./WallMeter";
 import CandleChart from "./CandleChart";
@@ -50,6 +52,8 @@ export default function SwipeCardDeck({
   setRiskUsd,
   targetR,
   setTargetR,
+  variantId,
+  setVariantId,
   busy,
   onSnap,
   onRefresh,
@@ -70,6 +74,8 @@ export default function SwipeCardDeck({
   setRiskUsd: (r: number) => void;
   targetR: number;
   setTargetR: (r: number) => void;
+  variantId: PlaybookVariantId;
+  setVariantId: (v: PlaybookVariantId) => void;
   busy: boolean;
   onSnap: (plan: ComputedScalpPlan) => Promise<void>;
   onRefresh: () => void;
@@ -153,12 +159,23 @@ export default function SwipeCardDeck({
     maxNotionalCap && riskUsd > maxChipVal * 1.05 && !customRiskDraft
       ? maxChipVal
       : riskUsd;
-  const plan = buildScalpPlan(liveMarket, effectiveRiskUsd, maxNotionalCap, {
-    targetR,
-    feeBpsRoundTrip: feeBpsRt,
-  });
-  const isLong = market.side === "LONG";
-  const isBlockedCard = Boolean(market.blocked);
+  const playbookVariants = buildAssetPlaybookVariants(
+    liveMarket,
+    effectiveRiskUsd,
+    maxNotionalCap,
+    feeBpsRt
+  );
+  const activeVariant =
+    playbookVariants.find((v) => v.id === variantId) || playbookVariants[0];
+  const plan =
+    variantId === "flagship"
+      ? buildScalpPlan(liveMarket, effectiveRiskUsd, maxNotionalCap, {
+          targetR,
+          feeBpsRoundTrip: feeBpsRt,
+        })
+      : activeVariant.plan;
+  const isLong = plan.market.side === "LONG";
+  const isBlockedCard = Boolean(market.blocked) && variantId !== "fade";
   const isOverrideArmed = isBlockedCard && overrideArmedSym === market.symbol;
 
   const attemptSnap = () => {
@@ -329,17 +346,46 @@ export default function SwipeCardDeck({
               </div>
             </div>
 
-            {/* Ted's Live Vibe Callout */}
+            {/* Ted's Live Vibe / Active Variant Thesis Callout */}
             <div className="bg-lilac rounded-2xl px-3 py-2 border-2 border-ink flex items-center justify-between gap-2 min-w-0">
               <div className="flex items-center gap-1.5 min-w-0">
                 <Sparkles className="w-3.5 h-3.5 shrink-0 text-ink" />
-                <span className="font-extrabold text-[12px] leading-snug truncate">
-                  {tedCommentary(market)}
+                <span className="font-extrabold text-[11.5px] leading-snug truncate">
+                  {variantId === "flagship" ? tedCommentary(market) : activeVariant.thesis}
                 </span>
               </div>
-              <span className="shrink-0 text-[10.5px] font-black px-2 py-0.5 rounded-full bg-white border border-ink">
-                {market.vibeTag}
+              <span className="shrink-0 text-[10px] font-black px-2 py-0.5 rounded-full bg-white border border-ink">
+                {variantId === "flagship" ? market.vibeTag : `${activeVariant.badge} · ${activeVariant.horizon}`}
               </span>
+            </div>
+
+            {/* 8-Variant Institutional Trade Playbook Strip (Single Asset -> 8 Live Strategies!) */}
+            <div className="flex gap-1.5 overflow-x-auto no-scrollbar -mx-0.5 px-0.5" onPointerDown={(e) => e.stopPropagation()}>
+              {playbookVariants.map((v) => {
+                const active = v.id === variantId;
+                return (
+                  <button
+                    key={v.id}
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setVariantId(v.id);
+                      if (v.id === "flagship") setTargetR(2.25);
+                      onSwipeSound();
+                    }}
+                    title={`${v.name} (${v.horizon}) — ${v.thesis}`}
+                    className={`shrink-0 px-2.5 py-1 rounded-full text-[10.5px] font-black border-[1.5px] border-ink press ${
+                      active
+                        ? v.contrarian
+                          ? "bg-short text-ink shadow-[1.5px_1.5px_0_#16122b]"
+                          : "bg-aqua text-ink shadow-[1.5px_1.5px_0_#16122b]"
+                        : "bg-ground text-ink/80"
+                    }`}
+                  >
+                    {v.badge}
+                  </button>
+                );
+              })}
             </div>
 
             {/* Mode 1: Inline Live Candle Chart inside the card! */}

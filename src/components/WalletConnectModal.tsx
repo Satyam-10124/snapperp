@@ -19,7 +19,7 @@ export default function WalletConnectModal({
   privyAvailable: boolean;
   privyReady: boolean;
   busy: boolean;
-  onPrivyLogin: () => void;
+  onPrivyLogin: (method?: "google" | "email" | "all") => void;
   onSelectInjected: (wallet?: DiscoveredWallet) => Promise<void>;
   onSelectWalletConnect: () => Promise<void>;
 }) {
@@ -58,30 +58,35 @@ export default function WalletConnectModal({
           </button>
         </div>
 
-        {/* HERO: Privy 1-Tap Mobile Login (Email, Google, Telegram + Embedded Wallet!) */}
+        {/* HERO: Direct 1-Tap Phone Login (Google + Email / Passkey — auto-creates wallet!) */}
         {privyAvailable && (
-          <button
-            disabled={busy || !privyReady}
-            onClick={onPrivyLogin}
-            className="w-full py-3.5 px-4 rounded-[20px] bg-lemon sticker press flex items-center justify-between gap-2"
-          >
-            <div className="flex items-center gap-2.5 text-left">
-              <div className="w-10 h-10 rounded-xl bg-white border-2 border-ink flex items-center justify-center shrink-0">
-                <Sparkles className="w-5 h-5 text-ink" />
-              </div>
-              <div>
-                <div className="font-display font-bold text-[16px] leading-tight">
-                  {privyReady ? "1-Tap Phone Login (Privy)" : "Loading Privy Login…"}
-                </div>
-                <div className="text-[11px] font-extrabold text-ink/80">
-                  Email · Google · Telegram · Auto Wallet
-                </div>
-              </div>
+          <div className="flex flex-col gap-2">
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                disabled={busy || !privyReady}
+                onClick={() => onPrivyLogin("google")}
+                className="py-3 px-3 rounded-[18px] bg-lemon sticker press flex flex-col items-center justify-center gap-0.5 text-center"
+              >
+                <span className="font-display font-bold text-[14.5px] leading-tight">
+                  {privyReady ? "G  Google" : "Loading…"}
+                </span>
+                <span className="text-[10px] font-extrabold text-ink/75">1-Tap Account</span>
+              </button>
+              <button
+                disabled={busy || !privyReady}
+                onClick={() => onPrivyLogin("email")}
+                className="py-3 px-3 rounded-[18px] bg-long-tint sticker press flex flex-col items-center justify-center gap-0.5 text-center"
+              >
+                <span className="font-display font-bold text-[14.5px] leading-tight inline-flex items-center gap-1">
+                  <Sparkles className="w-3.5 h-3.5" /> Email / Passkey
+                </span>
+                <span className="text-[10px] font-extrabold text-long-ink">Auto Wallet · Phone</span>
+              </button>
             </div>
-            <span className="text-[10.5px] font-black px-2.5 py-1 rounded-full bg-long text-ink border border-ink shrink-0">
-              Best on Phone
-            </span>
-          </button>
+            <div className="text-[10px] font-bold text-muted text-center">
+              Zero seed phrases — auto-creates your non-custodial trading wallet.
+            </div>
+          </div>
         )}
 
         {/* Detected Browser / Extension Wallets (EIP-6963) */}

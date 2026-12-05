@@ -186,28 +186,67 @@ export function buildSmartRiskPresets(
  * Scientific 5-Pillar ATR-Structural Scalp Plan ($5 -> $5M safe!):
  * Scales cleanly without artificial $2.5k caps & activates Book-Depth Impact Guard (>10% of ±0.5% depth -> 50/50 Split)!
  */
+export type PlaybookVariantId =
+  | "flagship"
+  | "micro"
+  | "split"
+  | "runner"
+  | "safe2x"
+  | "sniper"
+  | "probe"
+  | "fade";
+
+export interface TradePlaybookVariant {
+  id: PlaybookVariantId;
+  badge: string;
+  name: string;
+  horizon: string;
+  thesis: string;
+  contrarian?: boolean;
+  plan: ComputedScalpPlan;
+}
+
 export function buildScalpPlan(
   market: MarketWallSnapshot,
   riskUsd: number,
   maxNotionalCap?: number,
-  options?: { targetR?: number; feeBpsRoundTrip?: number }
+  options?: {
+    targetR?: number;
+    feeBpsRoundTrip?: number;
+    slMult?: number;
+    leverageCap?: number;
+    forceSplit?: boolean;
+    sideOverride?: "LONG" | "SHORT";
+  }
 ): ComputedScalpPlan {
-  const slPct = computeAssetSlPct(market);
-  const targetR = Math.max(1.2, Math.min(4.0, options?.targetR ?? 2.25));
+  const baseSlPct = computeAssetSlPct(market);
+  const slMult = Math.max(0.45, Math.min(2.0, options?.slMult ?? 1.0));
+  const slPct = Math.max(0.0032, Math.min(0.045, baseSlPct * slMult));
+  const targetR = Math.max(1.2, Math.min(4.5, options?.targetR ?? 2.25));
   const feeBpsRoundTrip = Math.max(0, options?.feeBpsRoundTrip ?? 0);
   const tpPct = slPct * targetR;
+  const effSide = options?.sideOverride ?? market.side;
+  const effectiveMarket = effSide === market.side ? market : { ...market, side: effSide };
 
   const safeRisk = Math.max(0.1, Number.isFinite(riskUsd) ? riskUsd : 1);
   const rawNotional = safeRisk / slPct;
+  const maxLevForPlan = Math.min(
+    options?.leverageCap ?? 10,
+    Math.max(2, market.maxLeverage || 10)
+  );
   const cap = maxNotionalCap && maxNotionalCap >= 11 ? Math.min(10_000_000, maxNotionalCap) : 25_000;
-  const isCappedByBalance = Boolean(maxNotionalCap && rawNotional > cap * 1.03);
-  const clampedNotional = Math.max(12, Math.min(cap, rawNotional));
+  const levScaledCap =
+    options?.leverageCap && maxNotionalCap
+      ? Math.max(12, Math.min(cap, (cap / Math.min(market.maxLeverage || 10, 8)) * maxLevForPlan))
+      : cap;
+  const isCappedByBalance = Boolean(maxNotionalCap && rawNotional > levScaledCap * 1.03);
+  const clampedNotional = Math.max(12, Math.min(levScaledCap, rawNotional));
   const rawSize = clampedNotional / market.livePx;
   const factor = 10 ** Math.max(0, market.szDecimals);
   const size = Math.max(1 / factor, Math.ceil(rawSize * factor - 1e-9) / factor);
   const notionalUsd = Number((size * market.livePx).toFixed(2));
   const entryPx = Number(formatHlPrice(market.livePx, market.pxDecimals));
-  const isLong = market.side === "LONG";
+  const isLong = effSide === "LONG";
   const slPx = Number(formatHlPrice(isLong ? entryPx * (1 - slPct) : entryPx * (1 + slPct), market.pxDecimals));
   const tpPx = Number(formatHlPrice(isLong ? entryPx * (1 + tpPct) : entryPx * (1 - tpPct), market.pxDecimals));
   const beTriggerPx = Number(
@@ -224,17 +263,17 @@ export function buildScalpPlan(
   const netRewardUsd = Number(Math.max(0, actualReward - estFeeUsd).toFixed(2));
   const rr = actualRisk > 0 ? Number((actualReward / actualRisk).toFixed(2)) : targetR;
   const netRr = netRiskUsd > 0 ? Number((netRewardUsd / netRiskUsd).toFixed(2)) : rr;
-  const leverage = Math.min(10, Math.max(3, market.maxLeverage || 10));
+  const leverage = maxLevForPlan;
   const marginUsd = Number((notionalUsd / leverage).toFixed(2));
-  const maxRiskUsd = Number((cap * slPct).toFixed(2));
+  const maxRiskUsd = Number((levScaledCap * slPct).toFixed(2));
 
   // Whale Book-Depth Impact Guard: if notional > 10% of ±0.5% visible book depth -> auto 50/50 Split Limit+Market!
   const depthUsd = Math.max(50_000, market.bookDepthUsd || 250_000);
   const bookImpactPct = Number(((notionalUsd / depthUsd) * 100).toFixed(1));
-  const useSplitExecution = bookImpactPct > 10;
+  const useSplitExecution = Boolean(options?.forceSplit || bookImpactPct > 10);
 
   return {
-    market,
+    market: effectiveMarket,
     riskUsd: actualRisk,
     rewardUsd: actualReward,
     estFeeUsd,
@@ -256,6 +295,112 @@ export function buildScalpPlan(
     useSplitExecution,
     splitLimitPx,
   };
+}
+
+/**
+ * Generates 8 live scientific trade variants on a SINGLE asset (e.g. BTC, ETH, XAU, NVDA)
+ * across leverage tiers, R:R profiles, position sizes, 50/50 wall splits, and contrarian fades!
+ */
+export function buildAssetPlaybookVariants(
+  market: MarketWallSnapshot,
+  riskUsd: number,
+  maxNotionalCap?: number,
+  feeBpsRoundTrip = 0
+): TradePlaybookVariant[] {
+  const oppSide: "LONG" | "SHORT" = market.side === "LONG" ? "SHORT" : "LONG";
+  const wallHint = market.side === "LONG" ? market.keyBidWall : market.keyAskWall;
+  const oppWallHint = market.side === "LONG" ? market.keyAskWall : market.keyBidWall;
+
+  return [
+    {
+      id: "flagship",
+      badge: "🎯 Flagship",
+      name: `5-Pillar ${market.side} (2.25R)`,
+      horizon: "15–60m",
+      thesis: `Balanced ATR stop behind ${wallHint} · 5P Score ${market.pillarScore ?? 0}.`,
+      plan: buildScalpPlan(market, riskUsd, maxNotionalCap, { targetR: 2.25, feeBpsRoundTrip }),
+    },
+    {
+      id: "micro",
+      badge: "⚡ Micro-Scalp",
+      name: `Fast Wall Bounce (1.5R)`,
+      horizon: "3–15m",
+      thesis: `Tight 0.65× ATR stop for higher win-rate quick scalp off ${wallHint}.`,
+      plan: buildScalpPlan(market, riskUsd, maxNotionalCap, { targetR: 1.5, slMult: 0.65, feeBpsRoundTrip }),
+    },
+    {
+      id: "split",
+      badge: "🧱 50/50 Split",
+      name: `Dip Limit + Market (2.4R)`,
+      horizon: "30m–4h",
+      thesis: `50% immediate IOC + 50% passive limit resting inside ${wallHint} for better avg fill.`,
+      plan: buildScalpPlan(market, riskUsd, maxNotionalCap, {
+        targetR: 2.4,
+        slMult: 1.15,
+        forceSplit: true,
+        feeBpsRoundTrip,
+      }),
+    },
+    {
+      id: "runner",
+      badge: "🚀 Runner",
+      name: `Chandelier Trend (3.5R)`,
+      horizon: "2–12h",
+      thesis: `Wide 1.35× structural stop targeting full macro trend expansion (${market.trend15m || "15m"} structure).`,
+      plan: buildScalpPlan(market, riskUsd, maxNotionalCap, { targetR: 3.5, slMult: 1.35, feeBpsRoundTrip }),
+    },
+    {
+      id: "safe2x",
+      badge: "🛡️ Safe 2×",
+      name: `Zero-Liq Swing (2.0R)`,
+      horizon: "1–8h",
+      thesis: `Capped 2× leverage for near-zero liquidation stress during volatile candles.`,
+      plan: buildScalpPlan(market, riskUsd, maxNotionalCap, {
+        targetR: 2.0,
+        slMult: 1.4,
+        leverageCap: 2,
+        feeBpsRoundTrip,
+      }),
+    },
+    {
+      id: "sniper",
+      badge: "🔥 Sniper",
+      name: `Tight-Stop Torque (1.8R)`,
+      horizon: "5–20m",
+      thesis: `0.55× razor stop for maximum ROE burst if ${market.symbol} breaks immediately.`,
+      plan: buildScalpPlan(market, riskUsd, maxNotionalCap, {
+        targetR: 1.8,
+        slMult: 0.55,
+        leverageCap: 10,
+        feeBpsRoundTrip,
+      }),
+    },
+    {
+      id: "probe",
+      badge: "📊 Half-Probe",
+      name: `0.5× Risk Scout (2.25R)`,
+      horizon: "15–60m",
+      thesis: `Half-size starter risk while testing ${market.symbol} orderflow (RSI1h ${market.rsi1h ?? 50}).`,
+      plan: buildScalpPlan(market, Math.max(0.25, riskUsd * 0.5), maxNotionalCap, {
+        targetR: 2.25,
+        feeBpsRoundTrip,
+      }),
+    },
+    {
+      id: "fade",
+      badge: "🔄 Contrarian",
+      name: `Fade ${oppSide} Wall (1.75R)`,
+      horizon: "10–45m",
+      thesis: `Counter-trend fade off opposing ${oppWallHint} (RSI1h ${market.rsi1h ?? 50}) — experienced scalpers.`,
+      contrarian: true,
+      plan: buildScalpPlan(market, Math.max(0.25, riskUsd * 0.65), maxNotionalCap, {
+        targetR: 1.75,
+        slMult: 0.85,
+        sideOverride: oppSide,
+        feeBpsRoundTrip,
+      }),
+    },
+  ];
 }
 
 export async function fetchLiveWallSnapshots(): Promise<{

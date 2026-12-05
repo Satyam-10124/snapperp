@@ -1178,21 +1178,21 @@ async def cancel_market_orders(client):
 async def main():
     client = lighter.SignerClient(url=BASE_URL, account_index=acc_idx, api_private_keys={key_idx: priv_key})
     try:
-        # Per-market cancellation ONLY — never touches SL/TP orders on other open Lighter positions!
-        try:
-            await cancel_market_orders(client)
-        except Exception:
-            pass
-        await asyncio.sleep(0.35)
+        # FAST-PATH EXIT: Fire reduce-only market exit FIRST (0ms pre-wait!) to eliminate close slippage!
         coid = int(time.time() * 1000) % 1_900_000_000
         ideal_px = await client.get_best_price(mkt_id, is_ask_close)
         _, resp_cls, err_cls = await client.create_market_order_limited_slippage(
             market_index=mkt_id, client_order_index=coid, base_amount=base_amt,
-            max_slippage=0.006, is_ask=is_ask_close, reduce_only=True, ideal_price=ideal_px, api_key_index=key_idx
+            max_slippage=0.005, is_ask=is_ask_close, reduce_only=True, ideal_price=ideal_px, api_key_index=key_idx
         )
         if err_cls:
             print(json.dumps({"ok": False, "error": f"Lighter close failed: {err_cls}"}))
             return
+        # Clean up leftover per-market SL/TP orders AFTER the exit is locked in (never touches other coins!)
+        try:
+            await cancel_market_orders(client)
+        except Exception:
+            pass
         print(json.dumps({"ok": True, "txHash": getattr(resp_cls, "tx_hash", ""), "exitPx": ideal_px / px_scale}))
     finally:
         await client.close()

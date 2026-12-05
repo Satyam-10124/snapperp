@@ -268,6 +268,8 @@ export default function LiveGuardView({
             mid > 0 && pos.avgEntry > 0
               ? (isLong ? mid - pos.avgEntry : pos.avgEntry - mid) * pos.size
               : pos.uPnL;
+          const spreadEst = Math.abs(pos.size * (mid || pos.avgEntry)) * 0.0002;
+          const execCloseEst = upnl - spreadEst;
           const pxDec = pxDecimalsMap[pos.symbol] ?? 2;
           const slApprox = isLong ? pos.avgEntry * 0.992 : pos.avgEntry * 1.008;
           const tpApprox = isLong ? pos.avgEntry * 1.016 : pos.avgEntry * 0.984;
@@ -292,8 +294,11 @@ export default function LiveGuardView({
                     >
                       {fmtPnl(upnl)}
                     </div>
-                    <div className="text-[10.5px] font-extrabold text-long-ink">
-                      ⚡ Net = Gross · $0.00 Lighter close fee!
+                    <div className="text-[10.5px] font-extrabold text-muted">
+                      ⚡ $0.00 fee · Est. market close (w/ ~2bps spread):{" "}
+                      <span className={execCloseEst >= 0 ? "text-long-ink" : "text-short-ink"}>
+                        {fmtPnl(execCloseEst)}
+                      </span>
                     </div>
                   </div>
                   <Teddy size={74} mood={upnl >= 0 ? "guard" : "idle"} />
@@ -331,9 +336,11 @@ export default function LiveGuardView({
                 <button
                   onClick={() => onCloseLighter(pos)}
                   disabled={busyAction === `lt-close-${pos.symbol}`}
-                  className="flex-1 h-[50px] rounded-[18px] bg-short sticker press font-display font-bold text-base"
+                  className="flex-1 h-[50px] rounded-[18px] bg-short sticker press font-display font-bold text-[14.5px]"
                 >
-                  {busyAction === `lt-close-${pos.symbol}` ? "Closing…" : "Close (0% Fee)"}
+                  {busyAction === `lt-close-${pos.symbol}`
+                    ? "Closing…"
+                    : `Close (${fmtPnl(execCloseEst)} est)`}
                 </button>
               </div>
             </div>
@@ -350,7 +357,8 @@ export default function LiveGuardView({
               ? (isLong ? mid - pos.entryPx : pos.entryPx - mid) * pos.size
               : pos.uPnL;
           const closeFeeEst = Math.abs(pos.size * (mid || pos.entryPx)) * 0.000432;
-          const netCloseEst = upnl - closeFeeEst;
+          const spreadEst = Math.abs(pos.size * (mid || pos.entryPx)) * 0.0002;
+          const netCloseEst = upnl - closeFeeEst - spreadEst;
           const pxDec = pxDecimalsMap[pos.coin] ?? 2;
           const slApprox = isLong ? pos.entryPx * 0.992 : pos.entryPx * 1.008;
           const tpApprox = isLong ? pos.entryPx * 1.016 : pos.entryPx * 0.984;
@@ -413,9 +421,11 @@ export default function LiveGuardView({
                 <button
                   onClick={() => onCloseReal(pos)}
                   disabled={busyAction === `close-${pos.coin}`}
-                  className="flex-1 h-[50px] rounded-[18px] bg-short sticker press font-display font-bold text-base"
+                  className="flex-1 h-[50px] rounded-[18px] bg-short sticker press font-display font-bold text-[14.5px]"
                 >
-                  {busyAction === `close-${pos.coin}` ? "Closing…" : "Close now"}
+                  {busyAction === `close-${pos.coin}`
+                    ? "Closing…"
+                    : `Close (${fmtPnl(netCloseEst)} net)`}
                 </button>
               </div>
             </div>

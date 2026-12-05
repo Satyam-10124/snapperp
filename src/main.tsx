@@ -12,16 +12,18 @@ const tree = PRIVY_APP_ID ? (
   <PrivyProvider
     appId={PRIVY_APP_ID}
     config={{
-      loginMethods: ["email", "google", "telegram", "wallet"],
+      loginMethods: ["email", "google", "apple", "passkey", "wallet"],
       appearance: {
         theme: "light",
         accentColor: "#16122B",
         walletChainType: "ethereum-only",
+        showWalletLoginFirst: false,
       },
       embeddedWallets: {
         ethereum: {
-          createOnLogin: "users-without-wallets",
+          createOnLogin: "all-users",
         },
+        showWalletUIs: false,
       },
       defaultChain: arbitrum,
       supportedChains: [arbitrum, base],
