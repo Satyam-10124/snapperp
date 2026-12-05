@@ -4,59 +4,59 @@
 
 /* SnapPerp Neo-Cute Web3 Sticker Design System (inspired by Teddy Scalps) */
 :root {
-  --c-ground: 241 236 255;
+  --c-ground: 255 248 236;
   --c-card: 255 255 255;
-  --c-night: 22 18 43;
-  --c-ink: 22 18 43;
-  --c-line: 22 18 43;
-  --c-shadow: 22 18 43;
-  --c-muted: 86 80 122;
-  --c-lilac: 228 219 255;
-  --c-lilac-deep: 212 199 255;
+  --c-night: 43 33 24;
+  --c-ink: 43 33 24;
+  --c-line: 43 33 24;
+  --c-shadow: 43 33 24;
+  --c-muted: 122 102 82;
+  --c-lilac: 255 239 207;
+  --c-lilac-deep: 251 221 166;
   --c-aqua: 151 252 228;
-  --c-lemon: 255 228 92;
+  --c-lemon: 255 201 74;
   --c-long: 61 220 151;
-  --c-long-tint: 195 248 226;
+  --c-long-tint: 205 247 226;
   --c-long-ink: 20 107 76;
-  --c-short: 255 122 122;
-  --c-short-tint: 255 214 214;
+  --c-short: 255 138 122;
+  --c-short-tint: 255 222 214;
   --c-short-ink: 158 58 46;
   --c-ice: 210 244 255;
   --c-honey: 201 143 90;
   --c-peach: 255 224 194;
-  --c-dots: 22 18 43;
+  --c-dots: 43 33 24;
   color-scheme: light;
 }
 
 .dark {
-  --c-ground: 17 14 34;
-  --c-card: 31 26 58;
-  --c-night: 10 8 22;
-  --c-ink: 241 236 255;
-  --c-line: 241 236 255;
-  --c-shadow: 124 104 255;
-  --c-muted: 176 168 216;
-  --c-lilac: 47 39 86;
-  --c-lilac-deep: 61 51 112;
+  --c-ground: 28 21 17;
+  --c-card: 42 32 26;
+  --c-night: 18 13 10;
+  --c-ink: 255 243 223;
+  --c-line: 255 243 223;
+  --c-shadow: 107 74 38;
+  --c-muted: 201 180 154;
+  --c-lilac: 58 44 34;
+  --c-lilac-deep: 74 56 42;
   --c-aqua: 120 236 214;
-  --c-lemon: 255 222 89;
+  --c-lemon: 255 201 74;
   --c-long: 61 220 151;
-  --c-long-tint: 20 66 52;
+  --c-long-tint: 22 66 48;
   --c-long-ink: 128 236 186;
-  --c-short: 255 122 122;
-  --c-short-tint: 78 30 38;
-  --c-short-ink: 255 160 150;
-  --c-ice: 25 54 72;
+  --c-short: 255 138 122;
+  --c-short-tint: 82 34 30;
+  --c-short-ink: 255 170 155;
+  --c-ice: 26 52 60;
   --c-honey: 201 143 90;
-  --c-peach: 86 58 40;
-  --c-dots: 241 236 255;
+  --c-peach: 92 60 36;
+  --c-dots: 255 243 223;
   color-scheme: dark;
 }
 
 /* Bright accent fills always carry dark text and outlines, in both themes */
 .dark .bg-lemon, .dark .bg-aqua, .dark .bg-long, .dark .bg-short {
-  --c-ink: 22 18 43;
-  --c-muted: 70 64 104;
+  --c-ink: 43 33 24;
+  --c-muted: 96 78 60;
   color: rgb(var(--c-ink));
 }
 
@@ -190,13 +190,13 @@
 }
 
 .practice-arena-bg {
-  background-color: #f1ecff;
-  background-image: radial-gradient(rgba(22, 18, 43, 0.065) 1.5px, transparent 1.5px);
+  background-color: rgb(var(--c-ground));
+  background-image: radial-gradient(rgba(43, 33, 24, 0.065) 1.5px, transparent 1.5px);
   background-size: 22px 22px;
 }
 
 .dark .live-desk-bg {
-  background-color: #0c1f1a;
+  background-color: #0f1d17;
   background-image: radial-gradient(rgba(61, 220, 151, 0.10) 1.5px, transparent 1.5px);
 }
 .dark .practice-arena-bg {
@@ -208,13 +208,13 @@
 .dark body {
   background-image:
     radial-gradient(rgb(var(--c-dots) / 0.08) 1.5px, transparent 1.5px),
-    radial-gradient(60% 40% at 85% 0%, rgb(124 104 255 / 0.22), transparent 70%),
-    radial-gradient(50% 35% at 0% 100%, rgb(151 252 228 / 0.10), transparent 70%);
+    radial-gradient(60% 40% at 85% 0%, rgb(255 201 74 / 0.12), transparent 70%),
+    radial-gradient(50% 35% at 0% 100%, rgb(255 138 122 / 0.07), transparent 70%);
   background-size: 22px 22px, 100% 100%, 100% 100%;
   background-attachment: scroll, fixed, fixed;
 }
 .dark .ted {
-  filter: drop-shadow(0 0 8px rgb(124 104 255 / 0.45));
+  filter: drop-shadow(0 0 8px rgb(255 201 74 / 0.35));
 }
 .dark .sticker,
 .dark .sticker-sm,
@@ -224,3 +224,25 @@
 @media (prefers-reduced-motion: reduce) {
   .animate-float { animation: none; }
 }
+
+/* Holo foil receipts: a slow rainbow sheen over the card (frozen into the share PNG) */
+.holo-card::after {
+  content: "";
+  position: absolute;
+  inset: -40%;
+  pointer-events: none;
+  background: conic-gradient(from 0deg, #ff9ad5, #ffd36e, #9ef0c8, #8fd8ff, #ffb3e6, #ff9ad5);
+  opacity: 0.22;
+  mix-blend-mode: multiply;
+  animation: holoSpin 9s linear infinite;
+}
+.holo-card > *:not(.holo-badge) { position: relative; z-index: 1; }
+.holo-badge {
+  background: linear-gradient(110deg, #ffd36e, #ff9ad5 35%, #8fd8ff 65%, #9ef0c8);
+}
+@keyframes holoSpin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .holo-card::after { animation: none; } }
+
+/* Streak calendar flame pop */
+@keyframes flamePop { 0% { transform: scale(0.6); } 70% { transform: scale(1.15); } 100% { transform: scale(1); } }
+.flame-pop { animation: flamePop 0.4s ease-out both; }

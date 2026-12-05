@@ -48,8 +48,8 @@ const TV_INTERVAL_MAP: Record<CandleInterval, string> = {
 function chartTheme() {
   const dark = document.documentElement.classList.contains("dark");
   return dark
-    ? { bg: "#1F1A3A", text: "#B0A8D8", grid: "rgba(241,236,255,0.06)", ink: "#F1ECFF", border: "rgba(241,236,255,0.16)", candleEdge: "#0A0816" }
-    : { bg: "#FAF8FF", text: "#56507A", grid: "rgba(22,18,43,0.065)", ink: "#16122B", border: "rgba(22,18,43,0.16)", candleEdge: "#16122B" };
+    ? { bg: "#2A201A", text: "#C9B49A", grid: "rgba(255,243,223,0.06)", ink: "#FFF3DF", border: "rgba(255,243,223,0.16)", candleEdge: "#120D0A" }
+    : { bg: "#FFFDF8", text: "#7A6652", grid: "rgba(43,33,24,0.065)", ink: "#2B2118", border: "rgba(43,33,24,0.16)", candleEdge: "#2B2118" };
 }
 
 export default function CandleChart({
@@ -114,7 +114,7 @@ export default function CandleChart({
         horzLines: { color: th.grid },
       },
       crosshair: {
-        vertLine: { color: th.ink, width: 1, style: LineStyle.Dashed, labelBackgroundColor: "#16122B" },
+        vertLine: { color: th.ink, width: 1, style: LineStyle.Dashed, labelBackgroundColor: "#2B2118" },
         horzLine: { color: th.ink, width: 1, style: LineStyle.Dashed, labelBackgroundColor: "#FFE45C" },
       },
       rightPriceScale: {
@@ -378,7 +378,7 @@ export default function CandleChart({
       priceLinesRef.current.push(
         series.createPriceLine({
           price: entryPx,
-          color: "#56507A",
+          color: "#7A6652",
           lineWidth: 1,
           lineStyle: LineStyle.Dotted,
           axisLabelVisible: false,

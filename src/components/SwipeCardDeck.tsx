@@ -392,7 +392,7 @@ export default function SwipeCardDeck({
               <span>
                 Target <span className="text-long-ink">+${plan.rewardUsd.toFixed(2)}</span>
               </span>
-              <span className="px-2 py-0.5 rounded-full bg-card border border-ink text-[#5B4A9E] text-[11px]">
+              <span className="px-2 py-0.5 rounded-full bg-card border border-ink text-muted text-[11px]">
                 {plan.rr.toFixed(2)}R
               </span>
             </div>

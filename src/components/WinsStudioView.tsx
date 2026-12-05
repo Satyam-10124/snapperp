@@ -75,6 +75,8 @@ export default function WinsStudioView({
   const grossPnl = activeTrade.grossPnlUsd ?? activeTrade.pnlUsd;
   const headlinePnl = activeTrade.mode === "LIVE" && hasFees ? grossPnl : activeTrade.pnlUsd;
   const isWin = headlinePnl >= 0;
+  // Holo foil for clean wins: target hit, or 1.5R or better. Rare on purpose, so it means something.
+  const isHolo = isWin && headlinePnl > 0 && (activeTrade.reason === "TP_HIT" || activeTrade.rMultiple >= 1.5);
   const pnlText = fmtPnl(headlinePnl);
   const shareUrl = `${APP_ORIGIN}/?snap=${encodeURIComponent(activeTrade.id)}&ref=${encodeURIComponent(refCode)}`;
   const shareCopy = `${activeTrade.symbol} 3-DEX wall scalp · ${pnlText} (${activeTrade.rMultiple >= 0 ? "+" : ""}${activeTrade.rMultiple.toFixed(2)}R) on SnapPerp 🧸⚡`;
@@ -157,9 +159,14 @@ export default function WinsStudioView({
       {/* Shareable Sticker Receipt Card */}
       <div
         ref={cardRef}
-        className="bg-ground text-ink rounded-[30px] border-[2.5px] border-black p-5 flex flex-col items-center gap-2.5"
-        style={{ boxShadow: "6px 6px 0 #97FCE4" }}
+        className={`relative overflow-hidden bg-ground text-ink rounded-[30px] border-[2.5px] border-black p-5 flex flex-col items-center gap-2.5 ${isHolo ? "holo-card" : ""}`}
+        style={{ boxShadow: isHolo ? "6px 6px 0 #FFC94A" : "6px 6px 0 #97FCE4" }}
       >
+        {isHolo && (
+          <span className="absolute top-3 right-3 z-10 holo-badge text-[10px] font-black px-2 py-0.5 rounded-full border-2 border-black text-black rotate-6">
+            ✦ HOLO
+          </span>
+        )}
         <Teddy size={102} mood={isWin ? (activeTrade.rMultiple >= 1.5 ? "rich" : "happy") : "sad"} />
         <div className="text-[12.5px] font-extrabold text-muted text-center">
           {handle} · {activeTrade.symbol} {activeTrade.side.toLowerCase()} ·{" "}
@@ -185,13 +192,13 @@ export default function WinsStudioView({
           <div className="chip bg-card sticker-sm">
             <Flame /> {streak} streak
           </div>
-          <div className="chip bg-ice sticker-sm text-[#5B4A9E]">
+          <div className="chip bg-ice sticker-sm text-ink">
             {activeTrade.rMultiple >= 0 ? "+" : ""}
             {activeTrade.rMultiple.toFixed(2)}R
           </div>
         </div>
 
-        <div className="w-full border-t-2 border-dashed border-[#BDB3E6] my-1" />
+        <div className="w-full border-t-2 border-dashed border-ink/25 my-1" />
 
         <div className="w-full grid grid-cols-2 gap-2">
           {[
@@ -276,7 +283,7 @@ export default function WinsStudioView({
 
       {!sharedSnap && scopedTrades.length > 1 && (
         <div className="pt-0.5">
-          <div className="text-xs font-extrabold text-[#C9C2E8] mb-2">Pick another receipt</div>
+          <div className="text-xs font-extrabold text-[#D9C7AE] mb-2">Pick another receipt</div>
           <div className="flex gap-2 overflow-x-auto no-scrollbar pb-1">
             {scopedTrades.slice(0, 12).map((t) => {
               const selected = t.id === activeTrade.id;

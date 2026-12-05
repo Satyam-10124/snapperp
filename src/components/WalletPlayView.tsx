@@ -335,7 +335,7 @@ export default function WalletPlayView({
                   return (
                     <div
                       key={i}
-                      className="flex-1 h-[54px] rounded-2xl border-2 border-dashed border-[#A89FD6] flex items-center justify-center text-xs font-extrabold text-muted"
+                      className="flex-1 h-[54px] rounded-2xl border-2 border-dashed border-ink/30 flex items-center justify-center text-xs font-extrabold text-muted"
                     >
                       next card
                     </div>

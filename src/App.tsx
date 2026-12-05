@@ -88,14 +88,15 @@ import CandleChart from "./components/CandleChart";
 import TradingTablesView from "./components/TradingTablesView";
 import WalletConnectModal from "./components/WalletConnectModal";
 import PrivySyncBridge, { type PrivyBridgeControls } from "./components/PrivySyncBridge";
-import { LevelChip, QuestHUD, XpWatcher } from "./components/GameHUD";
+import { LevelChip, XpWatcher } from "./components/GameHUD";
 import { StickerBook, TalkingTed, ThemeToggle, useTheme } from "./components/CuteBits";
+import { LeagueCard, TodayStrip, liveDayStreak } from "./components/TodayBits";
 import Onboarding, { needsOnboarding } from "./components/Onboarding";
 import { PRACTICE_WINS_TO_UNLOCK, TiltPause, lessonFor, practiceWins, tiltPauseUntil } from "./components/HabitBits";
 import { outfitForLevel } from "./components/Teddy";
 import { getLevelInfo } from "./lib/paper-engine";
 
-const CONFETTI_COLORS = ["#3DDC97", "#FFE45C", "#97FCE4", "#FF7A7A", "#E4DBFF"];
+const CONFETTI_COLORS = ["#3DDC97", "#FFE45C", "#97FCE4", "#FF7A7A", "#FFC94A", "#FFB38A"];
 const HAS_PRIVY = Boolean(import.meta.env.VITE_PRIVY_APP_ID);
 
 export function App() {
@@ -1246,7 +1247,7 @@ export function App() {
               >
                 {sfxOn ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4 text-muted" />}
               </button>
-              <StreakPill streak={dbUser?.streak ?? 0} />
+              <StreakPill streak={liveDayStreak(dbUser)} />
             </div>
           </div>
 
@@ -1300,7 +1301,7 @@ export function App() {
 
         {tab === "cards" && (
           <div className="px-4 sm:px-5 lg:px-0 pt-0.5 pb-1 lg:max-w-[420px]">
-            <QuestHUD closed={closedSnaps.filter((s) => s.mode === mode)} streak={dbUser?.streak ?? 0} />
+            <TodayStrip user={dbUser} closed={closedSnaps.filter((s) => s.mode === mode)} allClosed={closedSnaps} streak={dbUser?.streak ?? 0} />
           </div>
         )}
 
@@ -1486,7 +1487,8 @@ export function App() {
               />
             )}
             {tab === "wallet" && (
-              <div className="px-4 sm:px-5 lg:px-0 pt-3 pb-28 lg:pb-0">
+              <div className="px-4 sm:px-5 lg:px-0 pt-3 pb-28 lg:pb-0 flex flex-col gap-3.5">
+                <LeagueCard refreshKey={closedSnaps.length} />
                 <StickerBook
                   closed={closedSnaps}
                   xp={dbUser?.xp ?? 0}

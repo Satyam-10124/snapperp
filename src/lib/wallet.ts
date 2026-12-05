@@ -157,8 +157,8 @@ async function getOrInitWalletConnectProvider(): Promise<any> {
     qrModalOptions: {
       themeMode: "light",
       themeVariables: {
-        "--wcm-accent-color": "#16122B",
-        "--wcm-background-color": "#F1ECFF",
+        "--wcm-accent-color": "#2B2118",
+        "--wcm-background-color": "#FFF8EC",
         "--wcm-z-index": "9999",
       },
     },
