@@ -62,6 +62,8 @@ export default function WalletPlayView({
   onDepositRelay,
   onDepositHlArb,
   onWithdrawHl,
+  onWithdrawHlRelay,
+  onWithdrawLighterRelay,
   onRefreshBalances,
   onResetPaper,
   onGoCards,
@@ -94,6 +96,8 @@ export default function WalletPlayView({
   onDepositRelay: (chain: "base" | "arbitrum", amountUsd: number, dest: "lighter" | "hyperliquid") => Promise<void>;
   onDepositHlArb: (amountUsd: number) => Promise<void>;
   onWithdrawHl: (amountUsd: number) => Promise<void>;
+  onWithdrawHlRelay: (amountUsd: number, destChain: "base" | "arbitrum") => Promise<void>;
+  onWithdrawLighterRelay: (amountUsd: number, destChain: "base" | "arbitrum") => Promise<void>;
   onRefreshBalances: () => Promise<void>;
   onResetPaper: () => void;
   onGoCards: () => void;
@@ -101,8 +105,10 @@ export default function WalletPlayView({
 }) {
   const [fundTab, setFundTab] = useState<"deposit" | "withdraw">("deposit");
   const [destVenue, setDestVenue] = useState<"lighter" | "hyperliquid">("lighter");
+  const [withdrawVenue, setWithdrawVenue] = useState<"hyperliquid" | "lighter">("hyperliquid");
+  const [withdrawChain, setWithdrawChain] = useState<"base" | "arbitrum">("base");
   const [sourceChain, setSourceChain] = useState<"base" | "arbitrum">("base");
-  const [amountStr, setAmountStr] = useState("4");
+  const [amountStr, setAmountStr] = useState("5");
   const [editingHandle, setEditingHandle] = useState(false);
   const [handleDraft, setHandleDraft] = useState(user?.handle || "");
 
@@ -198,7 +204,10 @@ export default function WalletPlayView({
       onOpenConnectModal();
       return;
     }
-    return onWithdrawHl(parsedAmount);
+    if (withdrawVenue === "lighter") {
+      return onWithdrawLighterRelay(parsedAmount, withdrawChain);
+    }
+    return onWithdrawHlRelay(parsedAmount, withdrawChain);
   }
 
   return (
@@ -805,9 +814,51 @@ export default function WalletPlayView({
               </>
             ) : (
               <>
-                <p className="text-xs font-bold text-muted m-0">
-                  Withdraw USDC directly from Hyperliquid L1 to your Arbitrum wallet ($2 min).
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setWithdrawVenue("hyperliquid")}
+                    className={`p-2.5 rounded-2xl border-2 text-left press ${
+                      withdrawVenue === "hyperliquid" ? "bg-aqua border-ink" : "bg-ground border-ink/20"
+                    }`}
+                  >
+                    <div className="font-display font-bold text-sm">Hyperliquid</div>
+                    <div className="text-[11px] font-extrabold text-long-ink">~$0.02 Relay fee (~10s)</div>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setWithdrawVenue("lighter")}
+                    className={`p-2.5 rounded-2xl border-2 text-left press ${
+                      withdrawVenue === "lighter" ? "bg-long-tint border-ink" : "bg-ground border-ink/20"
+                    }`}
+                  >
+                    <div className="font-display font-bold text-sm">Lighter L2</div>
+                    <div className="text-[11px] font-extrabold text-ink">1-Tap Base/Arb (~10s)</div>
+                  </button>
+                </div>
+
+                <div className="flex items-center gap-2 text-xs font-extrabold">
+                  <span className="text-muted">Receive on:</span>
+                  {(["base", "arbitrum"] as const).map((c) => (
+                    <button
+                      key={c}
+                      type="button"
+                      onClick={() => setWithdrawChain(c)}
+                      className={`px-3 py-1 rounded-full border-2 capitalize ${
+                        withdrawChain === c ? "bg-lilac border-ink text-ink" : "bg-white border-ink/20 text-muted"
+                      }`}
+                    >
+                      {c} USDC
+                    </button>
+                  ))}
+                </div>
+
+                <p className="text-[11px] font-bold text-muted m-0 leading-snug">
+                  {withdrawVenue === "hyperliquid"
+                    ? "Low-fee Relay exit: ~$0.02 total fee (98% cheaper than $1 native Arbitrum withdraw). Lands in ~10s."
+                    : "Relay instant bridge (~$0.03 relayer + $1 Lighter L2 protocol transfer fee, 0 L1 ETH gas). For $0 protocol fee (~30m L1), use official Lighter bridge."}
                 </p>
+
                 <div className="flex gap-2 items-center">
                   <div className="relative flex-1">
                     <span className="absolute left-3.5 top-1/2 -translate-y-1/2 font-display font-bold text-muted">
@@ -823,23 +874,47 @@ export default function WalletPlayView({
                       placeholder="Withdraw USDC"
                     />
                   </div>
-                  {hlAccount && hlAccount.withdrawable >= 2 && (
+                  {withdrawVenue === "hyperliquid" && hlAccount && hlAccount.withdrawable >= 2 && (
                     <button
+                      type="button"
                       onClick={() => setAmountStr(hlAccount.withdrawable.toFixed(2))}
                       className="h-11 px-3 rounded-[14px] border-2 border-ink bg-lemon font-display font-bold text-xs press"
                     >
                       Max
                     </button>
                   )}
+                  {withdrawVenue === "lighter" && lighterAccount && lighterAccount.available >= 3 && (
+                    <button
+                      type="button"
+                      onClick={() => setAmountStr(Math.max(2, lighterAccount.available - 1.05).toFixed(2))}
+                      className="h-11 px-3 rounded-[14px] border-2 border-ink bg-lemon font-display font-bold text-xs press"
+                    >
+                      Max
+                    </button>
+                  )}
                 </div>
+
                 <button
                   onClick={handleWithdraw}
                   disabled={busyAction === "withdraw" || parsedAmount < 2}
                   className="h-12 rounded-[18px] bg-aqua sticker press font-display font-bold text-base inline-flex items-center justify-center gap-2"
                 >
                   <ArrowUpFromLine className="w-4 h-4" />
-                  {busyAction === "withdraw" ? "Withdrawing…" : `Withdraw $${parsedAmount || 0} to Arbitrum`}
+                  {busyAction === "withdraw"
+                    ? "Withdrawing…"
+                    : `Withdraw $${parsedAmount || 0} → ${withdrawChain === "base" ? "Base" : "Arbitrum"} USDC`}
                 </button>
+
+                {withdrawVenue === "hyperliquid" && (
+                  <button
+                    type="button"
+                    onClick={() => void onWithdrawHl(parsedAmount)}
+                    disabled={busyAction === "withdraw" || parsedAmount < 2}
+                    className="text-center text-[11px] font-extrabold text-muted underline"
+                  >
+                    Or use native Hyperliquid Arbitrum Bridge ($1 fee)
+                  </button>
+                )}
               </>
             )}
 

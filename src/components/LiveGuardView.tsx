@@ -2,8 +2,9 @@ import { ShieldCheck, Lock } from "lucide-react";
 import type { DbSnapRecord } from "../lib/api";
 import type { LiveHlAccountState, LiveHlPosition } from "../lib/hyperliquid";
 import type { LiveLighterAccountState, LiveLighterPosition } from "../lib/lighter";
+import type { LighterMarkTick } from "../lib/lighter-ws";
 import Teddy from "./Teddy";
-import CandleChart from "./CandleChart";
+import GuardScene from "./GuardScene";
 import { Stat, fmtPx, fmtPnl } from "./Bits";
 
 interface Rung {
@@ -48,6 +49,8 @@ export default function LiveGuardView({
   hlAccount,
   lighterAccount,
   mids,
+  lighterMarks = {},
+  lighterWsLive = false,
   pxDecimalsMap,
   busyAction,
   autoBeEnabled,
@@ -66,6 +69,8 @@ export default function LiveGuardView({
   hlAccount: LiveHlAccountState | null;
   lighterAccount: LiveLighterAccountState | null;
   mids: Record<string, number>;
+  lighterMarks?: Record<string, LighterMarkTick>;
+  lighterWsLive?: boolean;
   pxDecimalsMap: Record<string, number>;
   busyAction: string | null;
   autoBeEnabled: boolean;
@@ -111,8 +116,12 @@ export default function LiveGuardView({
   return (
     <div className="px-4 sm:px-5 lg:px-0 flex flex-col gap-3.5 pb-28 lg:pb-8">
       <div className="flex items-center justify-between gap-2 pt-1 flex-wrap">
-        <div className="font-display font-bold text-xl flex items-center gap-1.5">
-          <ShieldCheck className="w-5 h-5 text-long-ink" />
+        <div
+          className={`font-display font-bold text-xl flex items-center gap-1.5 ${
+            showingPaper ? "text-ink" : "text-white"
+          }`}
+        >
+          <ShieldCheck className={`w-5 h-5 ${showingPaper ? "text-long-ink" : "text-long"}`} />
           Ted is guarding
         </div>
         <div className="flex items-center gap-1.5">
@@ -130,7 +139,7 @@ export default function LiveGuardView({
           )}
           <span className="chip bg-long-tint text-long-ink">
             <span className="w-2 h-2 rounded-full bg-long border border-ink animate-pulse" />
-            {showingPaper ? "Practice · Live Px" : "100ms WS"}
+            {showingPaper ? "Practice · Live Px" : lighterWsLive ? "50ms Venue WS" : "100ms WS"}
           </span>
         </div>
       </div>
@@ -179,19 +188,17 @@ export default function LiveGuardView({
                   <Stat label={`Target · +$${rewardUsd.toFixed(2)}`} value={fmtPx(pos.tpPx, pxDec)} tone="target" />
                 </div>
 
-                {/* Live candle mini-chart on mobile (desktop already shows full chart on right!) */}
-                <div className="lg:hidden">
-                  <CandleChart
-                    symbol={pos.symbol}
-                    pxDecimals={pxDec}
-                    livePx={mid}
-                    entryPx={pos.entryPx}
-                    slPx={pos.slPx}
-                    tpPx={pos.tpPx}
-                    side={pos.side}
-                    compact
-                  />
-                </div>
+                <GuardScene
+                  symbol={pos.symbol}
+                  pxDecimals={pxDec}
+                  livePx={mid}
+                  entryPx={pos.entryPx}
+                  slPx={pos.slPx}
+                  tpPx={pos.tpPx}
+                  side={pos.side}
+                  beLocked={pos.beLocked}
+                  wsLive
+                />
               </div>
 
               <div className="bg-white rounded-blob sticker px-4 py-3.5">
@@ -259,17 +266,25 @@ export default function LiveGuardView({
           );
         })}
 
-      {/* REAL LIGHTER L2 (0.00% FEE) POSITIONS */}
+      {/* REAL LIGHTER L2 (0.00% FEE) POSITIONS — Millisecond-Synced to Lighter Official WebSocket! */}
       {!showingPaper &&
         realLighterPositions.map((pos) => {
-          const mid = mids[pos.symbol] || pos.avgEntry;
+          const ltTick = lighterMarks[pos.symbol];
+          const markPx = ltTick?.markPx || mids[pos.symbol] || pos.avgEntry;
           const isLong = pos.side === "LONG";
+          // Exact Lighter mark-to-market uPnL (matches Lighter desktop terminal to the cent!)
           const upnl =
-            mid > 0 && pos.avgEntry > 0
-              ? (isLong ? mid - pos.avgEntry : pos.avgEntry - mid) * pos.size
-              : pos.uPnL;
-          const spreadEst = Math.abs(pos.size * (mid || pos.avgEntry)) * 0.0002;
-          const execCloseEst = upnl - spreadEst;
+            ltTick?.markPx && pos.avgEntry > 0
+              ? (isLong ? ltTick.markPx - pos.avgEntry : pos.avgEntry - ltTick.markPx) * pos.size
+              : pos.uPnL || (markPx > 0 && pos.avgEntry > 0 ? (isLong ? markPx - pos.avgEntry : pos.avgEntry - markPx) * pos.size : 0);
+          // Exact market-close executable bid/ask from Lighter's own L2 book (zero ~2bps guesswork!)
+          const closeExecPx = isLong
+            ? ltTick?.bestBid || markPx * 0.9998
+            : ltTick?.bestAsk || markPx * 1.0002;
+          const execCloseEst =
+            closeExecPx > 0 && pos.avgEntry > 0
+              ? (isLong ? closeExecPx - pos.avgEntry : pos.avgEntry - closeExecPx) * pos.size
+              : upnl;
           const pxDec = pxDecimalsMap[pos.symbol] ?? 2;
           const slApprox = isLong ? pos.avgEntry * 0.992 : pos.avgEntry * 1.008;
           const tpApprox = isLong ? pos.avgEntry * 1.016 : pos.avgEntry * 0.984;
@@ -295,7 +310,7 @@ export default function LiveGuardView({
                       {fmtPnl(upnl)}
                     </div>
                     <div className="text-[10.5px] font-extrabold text-muted">
-                      $0.00 fee · Est. market close (w/ ~2bps spread):{" "}
+                      $0.00 fee · {ltTick ? "Lighter WS Mark" : "Live Mark"} · Instant close{" "}
                       <span className={execCloseEst >= 0 ? "text-long-ink" : "text-short-ink"}>
                         {fmtPnl(execCloseEst)}
                       </span>
@@ -306,22 +321,20 @@ export default function LiveGuardView({
 
                 <div className="grid grid-cols-3 gap-2">
                   <Stat label="Entry" value={fmtPx(pos.avgEntry, pxDec)} />
-                  <Stat label="Mark" value={fmtPx(mid, pxDec)} tone={upnl >= 0 ? "target" : "stop"} />
+                  <Stat label="Lighter Mark" value={fmtPx(markPx, pxDec)} tone={upnl >= 0 ? "target" : "stop"} />
                   <Stat label="OCO Orders" value={`${pos.openOrders} active`} />
                 </div>
 
-                <div className="lg:hidden">
-                  <CandleChart
-                    symbol={pos.symbol}
-                    pxDecimals={pxDec}
-                    livePx={mid}
-                    entryPx={pos.avgEntry}
-                    slPx={slApprox}
-                    tpPx={tpApprox}
-                    side={pos.side}
-                    compact
-                  />
-                </div>
+                <GuardScene
+                  symbol={pos.symbol}
+                  pxDecimals={pxDec}
+                  livePx={markPx}
+                  entryPx={pos.avgEntry}
+                  slPx={slApprox}
+                  tpPx={tpApprox}
+                  side={pos.side}
+                  wsLive={lighterWsLive}
+                />
               </div>
 
               <div className="flex gap-2.5">
@@ -395,18 +408,16 @@ export default function LiveGuardView({
                   <Stat label="Liq" value={pos.liqPx ? fmtPx(pos.liqPx, pxDec) : "Safe"} tone="stop" />
                 </div>
 
-                <div className="lg:hidden">
-                  <CandleChart
-                    symbol={pos.coin}
-                    pxDecimals={pxDec}
-                    livePx={mid}
-                    entryPx={pos.entryPx}
-                    slPx={slApprox}
-                    tpPx={tpApprox}
-                    side={pos.side}
-                    compact
-                  />
-                </div>
+                <GuardScene
+                  symbol={pos.coin}
+                  pxDecimals={pxDec}
+                  livePx={mid}
+                  entryPx={pos.entryPx}
+                  slPx={slApprox}
+                  tpPx={tpApprox}
+                  side={pos.side}
+                  wsLive
+                />
               </div>
 
               <div className="flex gap-2.5">

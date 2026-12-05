@@ -424,6 +424,12 @@ async function fetchAssetStructure(asset, markPx) {
   const atr15 = calcAtr(arr15, markPx, asset.minSlPct);
   const atr15Pct = markPx > 0 ? Number(((atr15 / markPx) * 100).toFixed(3)) : asset.minSlPct * 100;
 
+  // 1h EMA9 vs EMA21 Macro Structure Alignment (Stops fighting higher-timeframe waves!)
+  const ema1hFast = calcEma(closes1h, 9);
+  const ema1hSlow = calcEma(closes1h, 21);
+  const ema1hDiffPct = ema1hSlow > 0 ? ((ema1hFast - ema1hSlow) / ema1hSlow) * 100 : 0;
+  const trend1h = ema1hDiffPct > 0.25 ? "UP" : ema1hDiffPct < -0.25 ? "DOWN" : "FLAT";
+
   // 15m EMA9 vs EMA21 Trend & Reversal Tape Detection
   const ema9 = calcEma(closes15, 9);
   const ema21 = calcEma(closes15, 21);
@@ -435,6 +441,15 @@ async function fetchAssetStructure(asset, markPx) {
   const ema5mSlow = calcEma(closes5, 13);
   const ema5DiffPct = ema5mSlow > 0 ? ((ema5mFast - ema5mSlow) / ema5mSlow) * 100 : 0;
   const trend5m = ema5DiffPct > 0.09 ? "UP" : ema5DiffPct < -0.09 ? "DOWN" : "FLAT";
+
+  // 15m Institutional Volume Surge Ratio (last completed/active bar vs 14-bar avg)
+  const vols15 = arr15.slice(-15).map((x) => Number(x.v || 0)).filter((n) => n >= 0);
+  const recentVol = vols15.length >= 2 ? Math.max(vols15[vols15.length - 1], vols15[vols15.length - 2]) : 0;
+  const avgVol14 =
+    vols15.length > 2
+      ? vols15.slice(0, -1).reduce((a, b) => a + b, 0) / Math.max(1, vols15.length - 1)
+      : 0;
+  const volSurge = avgVol14 > 0 ? Number((recentVol / avgVol14).toFixed(2)) : 1.0;
 
   const last15 = arr15[arr15.length - 1];
   const prev15 = arr15[arr15.length - 2];
@@ -452,8 +467,10 @@ async function fetchAssetStructure(asset, markPx) {
     rsi15m,
     atr15,
     atr15Pct,
+    trend1h,
     trend15m,
     trend5m,
+    volSurge,
     emaDiffPct: Number(emaDiffPct.toFixed(2)),
     lastCandleBullish,
     waterfallDown,
@@ -754,13 +771,27 @@ async function computeUnifiedWalls() {
           if (struct.trend5m === "UP") score += 7;
           else if (struct.trend5m === "DOWN") score -= 7;
 
+          // 1h Higher-Timeframe Confluence + Institutional Volume Surge Boost (Quant v6.1 Accuracy)
+          if (struct.trend1h === "UP") score += 9;
+          else if (struct.trend1h === "DOWN") score -= 9;
+
           const buyerTurned = (cvd15mPct !== null && cvd15mPct >= 8) || struct.lastCandleBullish;
           const sellerTurned = (cvd15mPct !== null && cvd15mPct <= -8) || !struct.lastCandleBullish;
+          if (struct.volSurge >= 1.35) {
+            if (buyerTurned && netBookImb > 8) score += 6;
+            else if (sellerTurned && netBookImb < -8) score -= 6;
+          }
+
           if (struct.rsi1h <= 28 && buyerTurned && !struct.waterfallDown) score += 12;
           else if (struct.rsi1h >= 70 && sellerTurned) score -= 12;
 
           if (fundingAnnPct <= -12 && buyerTurned) score += 10;
           else if (fundingAnnPct >= 18 && netBookImb < 0) score -= 10;
+
+          // Cross-venue dislocation check (Lighter mid vs HL mid)
+          const ltMidPx = ltEntry?.mid || 0;
+          const venueBasisBps =
+            ltMidPx > 0 && livePx > 0 ? Number((((ltMidPx - livePx) / livePx) * 10000).toFixed(1)) : 0;
 
           const pillarScore = Number(Math.max(-100, Math.min(100, score)).toFixed(1));
           const side = pillarScore >= 0 ? "LONG" : "SHORT";
@@ -774,6 +805,9 @@ async function computeUnifiedWalls() {
           const fast5mAligned =
             (side === "LONG" && struct.trend5m === "UP" && netBookImb >= 15) ||
             (side === "SHORT" && struct.trend5m === "DOWN" && netBookImb <= -15);
+          const htfAligned =
+            (side === "LONG" && struct.trend1h !== "DOWN") ||
+            (side === "SHORT" && struct.trend1h !== "UP");
 
           if (side === "LONG" && struct.waterfallDown && !(cvd15mPct !== null && cvd15mPct >= 15)) {
             verdict = "BLOCK: Falling Knife";
@@ -790,11 +824,11 @@ async function computeUnifiedWalls() {
           } else if (side === "SHORT" && fundingAnnPct <= -15) {
             verdict = "BLOCK: Squeeze Risk";
             blocked = true;
-          } else if (absScore >= 32) {
+          } else if (absScore >= (htfAligned ? 32 : 42)) {
             verdict = `A+ ${side}`;
             isAPlus = true;
             timeframeTag = "15m";
-          } else if (absScore >= 22 && fast5mAligned) {
+          } else if (absScore >= 24 && fast5mAligned) {
             verdict = `A+ 5m ${side}`;
             isAPlus = true;
             timeframeTag = "5m";
@@ -816,7 +850,7 @@ async function computeUnifiedWalls() {
           if (blocked) {
             thesis = `Paused by risk shield (${verdict.replace("BLOCK: ", "")}). Wait for structure to clear or swipe next.`;
           } else if (isAPlus && timeframeTag === "15m") {
-            thesis = `${side === "LONG" ? "Buyers" : "Sellers"} control ${activeVenues}-venue books (${netBookImb >= 0 ? "+" : ""}${Math.round(netBookImb)}%) with ${struct.trend15m.toLowerCase()} 15m structure and RSI ${struct.rsi1h}.`;
+            thesis = `${side === "LONG" ? "Buyers" : "Sellers"} control ${activeVenues}-venue books (${netBookImb >= 0 ? "+" : ""}${Math.round(netBookImb)}%), 1h/15m ${struct.trend1h}/${struct.trend15m}, vol ${struct.volSurge}x.`;
           } else if (isAPlus && timeframeTag === "5m") {
             thesis = `Fast 5m momentum aligns with ${side === "LONG" ? "bid" : "ask"} liquidity (${netBookImb >= 0 ? "+" : ""}${Math.round(netBookImb)}%) for a quick scalp.`;
           } else {
@@ -836,12 +870,16 @@ async function computeUnifiedWalls() {
             pxDecimals: item.pxDec,
             minSlPct: item.minSlPct,
             livePx,
+            lighterMidPx: ltMidPx || livePx,
+            venueBasisBps,
             chg24hPct,
             fundingAnnPct,
             oiUsdM: Number((hlMeta?.oiUsdM ?? 0).toFixed(1)),
             bookDepthUsd,
+            trend1h: struct.trend1h,
             trend15m: struct.trend15m,
             trend5m: struct.trend5m,
+            volSurge: struct.volSurge,
             timeframeTag,
             isAPlus,
             thesis,
@@ -880,7 +918,7 @@ async function computeUnifiedWalls() {
       return Math.abs(b.pillarScore) - Math.abs(a.pillarScore);
     });
 
-    wallsCache = { updatedAt: new Date().toISOString(), engine: "5-Pillar Quant v6.0", macro, markets, mids };
+    wallsCache = { updatedAt: new Date().toISOString(), engine: "5-Pillar Quant v6.1", macro, markets, mids };
     wallsCacheAt = Date.now();
     return wallsCache;
   })().finally(() => {
@@ -1270,7 +1308,7 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, {
         ok: true,
         service: "snapperp",
-        engine: "5-Pillar Quant v6.0",
+        engine: "5-Pillar Quant v6.1",
         assets: WATCH_ASSETS.length,
         variants: WATCH_ASSETS.length * 8,
         db: "sqlite-wal",
@@ -1882,6 +1920,166 @@ asyncio.run(main())
       });
       const relayJson = await relayRes.json().catch(() => ({}));
       return sendJson(res, relayRes.ok ? 200 : 400, relayJson);
+    }
+
+    // ─── Low-Fee Small-Cap Reverse Withdrawals (HL -> Base/Arb ~$0.02! | Lighter -> Base/Arb via Relay!) ───
+    if (url.pathname === "/api/relay-withdraw-quote" && req.method === "POST") {
+      const body = await readJson(req);
+      const userAddr = String(body.user || "").trim();
+      const source = body.source === "lighter" ? "lighter" : "hyperliquid";
+      const destChainId = Number(body.destChainId || 8453);
+      const amountUsd = Number(body.amountUsd || 0);
+      if (!/^0x[a-fA-F0-9]{40}$/.test(userAddr) || amountUsd < 2 || amountUsd > 1_000_000) {
+        return sendJson(res, 400, { error: "Enter a valid wallet address and withdrawal amount (>= $2 USDC)." });
+      }
+      const destUsdc =
+        destChainId === 42161
+          ? "0xaf88d065e77c8cC2239327C5EDb3A432268e5831"
+          : "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913";
+
+      let payload;
+      if (source === "hyperliquid") {
+        // Hyperliquid on Relay uses 8 decimals for USDC Perps (e.g. $5 = "500000000"), ~$0.02 total fee!
+        payload = {
+          user: userAddr,
+          recipient: userAddr,
+          originChainId: 1337,
+          destinationChainId: destChainId,
+          originCurrency: "0x00000000000000000000000000000000",
+          destinationCurrency: destUsdc,
+          amount: String(Math.round(amountUsd * 1e8)),
+          tradeType: "EXACT_INPUT",
+        };
+      } else {
+        let accIdx = Number(body.accountIndex || 0);
+        if (!accIdx) {
+          const ltAcc = await getJson(`${LIGHTER_REST}/api/v1/account?by=l1_address&value=${userAddr}`);
+          accIdx = Number(ltAcc?.accounts?.[0]?.index || 0);
+        }
+        if (!accIdx) {
+          return sendJson(res, 400, { error: "No Lighter L2 account found for this wallet." });
+        }
+        payload = {
+          user: String(accIdx),
+          recipient: userAddr,
+          originChainId: 3586256,
+          destinationChainId: destChainId,
+          originCurrency: "0",
+          destinationCurrency: destUsdc,
+          amount: String(Math.round(amountUsd * 1e6)),
+          tradeType: "EXACT_INPUT",
+        };
+      }
+
+      const relayRes = await fetch("https://api.relay.link/quote", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const relayJson = await relayRes.json().catch(() => ({}));
+      return sendJson(res, relayRes.ok ? 200 : 400, relayJson);
+    }
+
+    // ─── Non-Custodial 1-Tap Lighter -> Base/Arbitrum USDC Instant Withdrawal (Official SignTransfer + L1Sig) ───
+    if (url.pathname === "/api/lighter/prepare-withdraw" && req.method === "POST") {
+      const body = await readJson(req);
+      const { accIdx, keyIdx, pk } = validateLighterAuth(body);
+      const recipient = String(body.recipient || "").trim();
+      const destChainId = Number(body.destChainId || 8453);
+      const amountUsd = Number(body.amountUsd || 0);
+      if (!/^0x[a-fA-F0-9]{40}$/.test(recipient) || amountUsd < 2) {
+        return sendJson(res, 400, { ok: false, error: "Valid recipient address and amount >= $2 required." });
+      }
+      const destUsdc =
+        destChainId === 42161
+          ? "0xaf88d065e77c8cC2239327C5EDb3A432268e5831"
+          : "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913";
+
+      const relayRes = await fetch("https://api.relay.link/quote", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          user: String(accIdx),
+          recipient,
+          originChainId: 3586256,
+          destinationChainId: destChainId,
+          originCurrency: "0",
+          destinationCurrency: destUsdc,
+          amount: String(Math.round(amountUsd * 1e6)),
+          tradeType: "EXACT_INPUT",
+        }),
+      });
+      const q = await relayRes.json().catch(() => ({}));
+      const p = q?.steps?.[0]?.items?.[0]?.data?.action?.parameters;
+      if (!relayRes.ok || !p?.toAccountIndex || !p?.memo) {
+        return sendJson(res, 400, { ok: false, error: q?.message || q?.error || "Relay Lighter quote unavailable." });
+      }
+
+      const py = `
+import asyncio, ctypes, json, os, urllib.request
+import lighter
+from lighter.signer_client import decode_and_free
+
+BASE = "${LIGHTER_REST}"
+acc_idx = int(os.environ["LT_ACC_IDX"])
+key_idx = int(os.environ["LT_KEY_IDX"])
+priv_key = os.environ["LT_API_PK"]
+to_acc = int(os.environ["LT_TO_ACC"])
+asset_id = int(os.environ["LT_ASSET_ID"])
+r_from = int(os.environ["LT_R_FROM"])
+r_to = int(os.environ["LT_R_TO"])
+amt = int(os.environ["LT_AMT"])
+fee = int(os.environ["LT_FEE"])
+memo = os.environ["LT_MEMO"]
+
+async def main():
+    nonce_data = json.loads(urllib.request.urlopen(f"{BASE}/api/v1/nextNonce?account_index={acc_idx}&api_key_index={key_idx}", timeout=10).read())
+    nonce = int(nonce_data.get("nonce", 0))
+    client = lighter.SignerClient(url=BASE, account_index=acc_idx, api_private_keys={key_idx: priv_key})
+    try:
+        res = client.signer.SignTransfer(to_acc, asset_id, r_from, r_to, amt, fee, ctypes.c_char_p(memo.encode("utf-8")), 0, nonce, key_idx, acc_idx)
+        err_str = decode_and_free(res.err)
+        tx_info = decode_and_free(res.txInfo)
+        msg = decode_and_free(res.messageToSign)
+        if err_str:
+            print(json.dumps({"ok": False, "error": err_str}))
+            return
+        print(json.dumps({
+            "ok": True,
+            "txType": int(res.txType),
+            "txInfo": tx_info,
+            "messageToSign": msg,
+        }))
+    finally:
+        await client.close()
+
+asyncio.run(main())
+`;
+      const { stdout } = await execFileAsync(resolveLighterPython(), ["-c", py], {
+        timeout: 20_000,
+        env: {
+          ...pyBaseEnv(),
+          LT_ACC_IDX: String(accIdx),
+          LT_KEY_IDX: String(keyIdx),
+          LT_API_PK: pk,
+          LT_TO_ACC: String(p.toAccountIndex),
+          LT_ASSET_ID: String(p.assetIndex ?? 3),
+          LT_R_FROM: String(p.fromRouteType ?? 0),
+          LT_R_TO: String(p.toRouteType ?? 0),
+          LT_AMT: String(p.amount),
+          LT_FEE: String(p.usdcFee ?? 1000000),
+          LT_MEMO: String(p.memo),
+        },
+      });
+      const parsed = JSON.parse(stdout.trim());
+      if (!parsed.ok) return sendJson(res, 400, parsed);
+      return sendJson(res, 200, {
+        ...parsed,
+        relayerFeeUsd: q?.fees?.relayer?.amountUsd || "0.03",
+        lighterFeeUsd: q?.fees?.gas?.amountUsd || "1.00",
+        outAmountUsd: q?.details?.currencyOut?.amountFormatted || String(amountUsd),
+        requestId: q?.steps?.[0]?.requestId || "",
+      });
     }
 
     // ─── Static SPA Delivery ───

@@ -170,3 +170,233 @@ export async function depositUsdcToLighterViaRelay(
   if (!lastHash) throw new Error("No executable bridge step returned — try Official Lighter Bridge.");
   return { txHash: lastHash, feeUsd: String(feeUsd), isNewAccount: Boolean(quote?.isNewAccount) };
 }
+
+function normalizeEcdsaSig(sig: string): string {
+  const s = String(sig || "").trim();
+  if (s.length === 132 && s.startsWith("0x")) {
+    const vHex = s.slice(130).toLowerCase();
+    if (vHex === "00") return `${s.slice(0, 130)}1b`;
+    if (vHex === "01") return `${s.slice(0, 130)}1c`;
+  }
+  return s;
+}
+
+/**
+ * Ultra-Low-Fee Hyperliquid -> Base / Arbitrum USDC Withdrawal via Relay (~$0.02 total fee vs $1.00 native HL withdraw!).
+ * Works on mobile & desktop wallets without needing Arbitrum ETH gas.
+ */
+export async function withdrawUsdcFromHlViaRelay(
+  provider: Eip1193Provider | null,
+  walletClient: WalletClient,
+  userAddress: Address,
+  amountUsd: number,
+  destChain: "base" | "arbitrum" = "base"
+): Promise<{ outAmountUsd: string; feeUsd: string; requestId: string }> {
+  if (amountUsd < 2) throw new Error("Minimum Relay withdrawal is $2 USDC.");
+  const destChainId = destChain === "base" ? 8453 : 42161;
+  const quoteRes = await fetch("/api/relay-withdraw-quote", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ user: userAddress, source: "hyperliquid", destChainId, amountUsd }),
+  });
+  const quote = await quoteRes.json();
+  if (!quoteRes.ok || !quote?.steps?.length) {
+    throw new Error(quote?.error || quote?.message || "Hyperliquid Relay withdrawal quote unavailable.");
+  }
+
+  let requestId = "";
+  for (const step of quote.steps) {
+    if (step.requestId) requestId = String(step.requestId);
+    for (const item of step.items || []) {
+      const data = item?.data;
+      if (!data) continue;
+
+      if (step.kind === "signature" && data.sign) {
+        const sign = data.sign;
+        let signature: string;
+        if (sign.signatureKind === "eip712" && sign.domain && sign.types && sign.value) {
+          if (provider) {
+            const payload = JSON.stringify({
+              types: {
+                EIP712Domain: Object.keys(sign.domain).map((k) => ({
+                  name: k,
+                  type: k === "chainId" ? "uint256" : k === "verifyingContract" ? "address" : "string",
+                })),
+                ...sign.types,
+              },
+              domain: sign.domain,
+              primaryType: sign.primaryType,
+              message: sign.value,
+            });
+            signature = (await provider.request({
+              method: "eth_signTypedData_v4",
+              params: [userAddress, payload],
+            })) as string;
+          } else {
+            signature = await walletClient.signTypedData({
+              account: userAddress,
+              domain: sign.domain,
+              types: sign.types,
+              primaryType: sign.primaryType,
+              message: sign.value,
+            });
+          }
+        } else {
+          signature = await walletClient.signMessage({
+            account: userAddress,
+            message: String(sign.message || ""),
+          });
+        }
+        signature = normalizeEcdsaSig(signature);
+        if (data.post?.endpoint) {
+          const postUrl = data.post.endpoint.startsWith("http")
+            ? data.post.endpoint
+            : `https://api.relay.link${data.post.endpoint}`;
+          const postRes = await fetch(postUrl, {
+            method: data.post.method || "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ ...(data.post.body || {}), signature }),
+          });
+          if (!postRes.ok) {
+            const pj = await postRes.json().catch(() => ({}));
+            throw new Error(pj?.message || "Relay authorization step failed.");
+          }
+        }
+      } else if (data.action && data.eip712Types && data.eip712PrimaryType) {
+        // Hyperliquid L1 user-signed usdSend action to Relay solver
+        const activeChainId = Number(
+          data.action.signatureChainId ||
+            (provider ? await provider.request({ method: "eth_chainId" }).catch(() => "0xa4b1") : "0xa4b1")
+        );
+        const chainHex = `0x${activeChainId.toString(16)}`;
+        const actionMsg = { ...data.action, signatureChainId: chainHex };
+        const domain = {
+          name: "HyperliquidSignTransaction",
+          version: "1",
+          chainId: activeChainId,
+          verifyingContract: "0x0000000000000000000000000000000000000000" as Address,
+        };
+        let rawSig: string;
+        if (provider) {
+          const payload = JSON.stringify({
+            types: {
+              EIP712Domain: [
+                { name: "name", type: "string" },
+                { name: "version", type: "string" },
+                { name: "chainId", type: "uint256" },
+                { name: "verifyingContract", type: "address" },
+              ],
+              ...data.eip712Types,
+            },
+            domain,
+            primaryType: data.eip712PrimaryType,
+            message: actionMsg,
+          });
+          rawSig = (await provider.request({
+            method: "eth_signTypedData_v4",
+            params: [userAddress, payload],
+          })) as string;
+        } else {
+          rawSig = await walletClient.signTypedData({
+            account: userAddress,
+            domain,
+            types: data.eip712Types,
+            primaryType: data.eip712PrimaryType,
+            message: actionMsg,
+          });
+        }
+        const sig = normalizeEcdsaSig(rawSig);
+        const r = `0x${sig.slice(2, 66)}`;
+        const s = `0x${sig.slice(66, 130)}`;
+        const v = parseInt(sig.slice(130, 132), 16);
+        const exRes = await fetch("https://api.hyperliquid.xyz/exchange", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: actionMsg,
+            nonce: data.nonce,
+            signature: { r, s, v },
+          }),
+        });
+        const exJson = await exRes.json().catch(() => ({}));
+        if (!exRes.ok || exJson?.status === "err") {
+          throw new Error(exJson?.response || "Hyperliquid Relay transfer rejected.");
+        }
+      }
+    }
+  }
+
+  return {
+    outAmountUsd: String(quote?.details?.currencyOut?.amountFormatted || amountUsd.toFixed(2)),
+    feeUsd: String(quote?.fees?.relayer?.amountUsd || "0.02"),
+    requestId,
+  };
+}
+
+/**
+ * 1-Tap Non-Custodial Lighter L2 -> Base / Arbitrum USDC Instant Withdrawal via Relay + Official SignTransfer.
+ * Signs Lighter's official L1 message in user's wallet (zero L1 ETH gas needed, lands on Base/Arb in ~10s).
+ */
+export async function withdrawUsdcFromLighterViaRelay(
+  provider: Eip1193Provider | null,
+  walletClient: WalletClient,
+  userAddress: Address,
+  creds: { accountIndex: number; apiKeyIndex: number; apiPrivateKey: string },
+  amountUsd: number,
+  destChain: "base" | "arbitrum" = "base"
+): Promise<{ txHash: string; outAmountUsd: string; relayerFeeUsd: string; lighterFeeUsd: string }> {
+  if (amountUsd < 2) throw new Error("Minimum Lighter Relay withdrawal is $2 USDC.");
+  const destChainId = destChain === "base" ? 8453 : 42161;
+  const prepRes = await fetch("/api/lighter/prepare-withdraw", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      accountIndex: creds.accountIndex,
+      apiKeyIndex: creds.apiKeyIndex,
+      apiPrivateKey: creds.apiPrivateKey,
+      recipient: userAddress,
+      destChainId,
+      amountUsd,
+    }),
+  });
+  const prep = await prepRes.json();
+  if (!prepRes.ok || !prep?.ok || !prep?.messageToSign) {
+    throw new Error(prep?.error || "Could not prepare Lighter Relay withdrawal.");
+  }
+
+  let l1Sig: string;
+  if (provider) {
+    const hexMsg = `0x${Array.from(new TextEncoder().encode(String(prep.messageToSign)))
+      .map((b) => b.toString(16).padStart(2, "0"))
+      .join("")}`;
+    try {
+      l1Sig = (await provider.request({ method: "personal_sign", params: [hexMsg, userAddress] })) as string;
+    } catch {
+      l1Sig = await walletClient.signMessage({ account: userAddress, message: String(prep.messageToSign) });
+    }
+  } else {
+    l1Sig = await walletClient.signMessage({ account: userAddress, message: String(prep.messageToSign) });
+  }
+  l1Sig = normalizeEcdsaSig(l1Sig);
+
+  const commitRes = await fetch("/api/lighter/commit-session", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      txType: prep.txType,
+      txInfo: prep.txInfo,
+      l1Signature: l1Sig,
+    }),
+  });
+  const commit = await commitRes.json();
+  if (!commitRes.ok || !commit?.ok) {
+    throw new Error(commit?.error || "Lighter withdrawal broadcast failed.");
+  }
+
+  return {
+    txHash: String(commit.txHash || ""),
+    outAmountUsd: String(prep.outAmountUsd || amountUsd.toFixed(2)),
+    relayerFeeUsd: String(prep.relayerFeeUsd || "0.03"),
+    lighterFeeUsd: String(prep.lighterFeeUsd || "1.00"),
+  };
+}

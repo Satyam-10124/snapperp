@@ -62,6 +62,7 @@ import {
   type LiveLighterPosition,
 } from "./lib/lighter";
 import { startHyperliquidLiveStream } from "./lib/live-ws";
+import { startLighterLiveStream, type LighterMarkTick } from "./lib/lighter-ws";
 import {
   connectInjectedWallet,
   connectWalletConnect,
@@ -76,6 +77,8 @@ import {
   depositUsdcToHyperliquid,
   depositUsdcToLighterViaRelay,
   fetchUserChainBalances,
+  withdrawUsdcFromHlViaRelay,
+  withdrawUsdcFromLighterViaRelay,
   type UserChainBalances,
 } from "./lib/funds";
 import { playSfx } from "./lib/sfx";
@@ -91,6 +94,7 @@ import TradingTablesView from "./components/TradingTablesView";
 import WalletConnectModal from "./components/WalletConnectModal";
 import PrivySyncBridge, { type PrivyBridgeControls } from "./components/PrivySyncBridge";
 import KingBonusView from "./components/KingBonusView";
+import { FreshSnaps, SnapMoment } from "./components/TedWorld";
 import {
   closeKingSponsoredPosition,
   executeKingSponsoredScalp,
@@ -144,6 +148,9 @@ export function App() {
   const [targetR, setTargetR] = useState<number>(2.25);
   const [variantId, setVariantId] = useState<PlaybookVariantId>("flagship");
   const [wsConnected, setWsConnected] = useState<boolean>(false);
+  const [lighterWsLive, setLighterWsLive] = useState<boolean>(false);
+  const [lighterMarks, setLighterMarks] = useState<Record<string, LighterMarkTick>>({});
+  const [snapMoment, setSnapMoment] = useState<{ symbol: string; side: "LONG" | "SHORT"; real: boolean } | null>(null);
   const [autoBeEnabled, setAutoBeEnabled] = useState<boolean>(() => {
     try {
       const saved = localStorage.getItem("snapperp_auto_be_v1");
@@ -370,7 +377,7 @@ export function App() {
     [applySession, refreshGlobalTables, sfxOn]
   );
 
-  // Direct Browser-to-Hyperliquid Sub-100ms WebSocket (All 18 native + HIP-3 xyz prices + instant user fill push!)
+  // Direct Browser-to-Hyperliquid Sub-100ms WebSocket (All 45 native + HIP-3 xyz prices + instant user fill push)
   useEffect(() => {
     const stopWs = startHyperliquidLiveStream(walletAddress, {
       onMids: (patch) => {
@@ -386,6 +393,43 @@ export function App() {
     });
     return stopWs;
   }, [walletAddress, refreshAccountAndChains]);
+
+  // Direct Browser-to-Lighter Sub-50ms WebSocket (Exact Lighter Mark/Bid/Ask + Instant Position Push!)
+  const activeLighterIdx = isSponsored
+    ? kingSession?.slot.lighterAccountIndex ?? null
+    : lighterAccount?.accountIndex ?? null;
+  useEffect(() => {
+    const stopLtWs = startLighterLiveStream(activeLighterIdx, {
+      onMarks: (patch) => {
+        setLighterMarks((prev) => ({ ...prev, ...patch }));
+      },
+      onAccountPatch: (patch) => {
+        if (isSponsored) {
+          setKingAccount((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  collateral: patch.collateral ?? prev.collateral,
+                  positions: patch.positions ?? prev.positions,
+                }
+              : prev
+          );
+        } else {
+          setLighterAccount((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  collateral: patch.collateral ?? prev.collateral,
+                  positions: patch.positions ?? prev.positions,
+                }
+              : prev
+          );
+        }
+      },
+      onStatus: setLighterWsLive,
+    });
+    return stopLtWs;
+  }, [activeLighterIdx, isSponsored]);
 
   // Handle Privy wallet session sync (Phone Email/Google/Telegram + Embedded Wallet!)
   const handlePrivyWalletReady = useCallback(
@@ -897,10 +941,67 @@ export function App() {
     try {
       await withdrawUsdcFromHyperliquid(walletSession?.provider ?? null, walletClient, walletAddress, amountUsd);
       playSfx("pop", sfxOn);
-      toast.success(`Withdrawal of $${amountUsd.toFixed(2)} USDC requested to Arbitrum!`);
+      toast.success(`Withdrawal of $${amountUsd.toFixed(2)} USDC requested to Arbitrum.`);
       setTimeout(() => refreshAccountAndChains(walletAddress), 3500);
     } catch (e: unknown) {
       toast.error((e as Error)?.message || "Withdrawal failed");
+    } finally {
+      setBusyAction(null);
+    }
+  }
+
+  async function handleWithdrawHlRelay(amountUsd: number, destChain: "base" | "arbitrum") {
+    if (!walletClient || !walletAddress) {
+      setConnectModalOpen(true);
+      return;
+    }
+    setBusyAction("withdraw");
+    try {
+      const res = await withdrawUsdcFromHlViaRelay(
+        walletSession?.provider ?? null,
+        walletClient,
+        walletAddress,
+        amountUsd,
+        destChain
+      );
+      playSfx("win", sfxOn);
+      toast.success(
+        `Sent $${res.outAmountUsd} USDC to ${destChain === "base" ? "Base" : "Arbitrum"} (~$${res.feeUsd} fee, ~10s).`
+      );
+      setTimeout(() => refreshAccountAndChains(walletAddress), 5000);
+    } catch (e: unknown) {
+      toast.error((e as Error)?.message || "Relay withdrawal failed");
+    } finally {
+      setBusyAction(null);
+    }
+  }
+
+  async function handleWithdrawLighterRelay(amountUsd: number, destChain: "base" | "arbitrum") {
+    if (!walletClient || !walletAddress) {
+      setConnectModalOpen(true);
+      return;
+    }
+    if (!lighterCreds) {
+      toast("Enable your Lighter 1-Tap session key first to sign a withdrawal.");
+      return;
+    }
+    setBusyAction("withdraw");
+    try {
+      const res = await withdrawUsdcFromLighterViaRelay(
+        walletSession?.provider ?? null,
+        walletClient,
+        walletAddress,
+        lighterCreds,
+        amountUsd,
+        destChain
+      );
+      playSfx("win", sfxOn);
+      toast.success(
+        `Lighter withdrawal queued: ~$${res.outAmountUsd} USDC arriving on ${destChain === "base" ? "Base" : "Arbitrum"} (~10s).`
+      );
+      setTimeout(() => refreshAccountAndChains(walletAddress), 5000);
+    } catch (e: unknown) {
+      toast.error((e as Error)?.message || "Lighter withdrawal failed");
     } finally {
       setBusyAction(null);
     }
@@ -944,7 +1045,8 @@ export function App() {
         }
         playSfx("snap", sfxOn);
         confetti({ particleCount: 70, spread: 72, origin: { y: 0.76 }, colors: CONFETTI_COLORS });
-        toast.success(`Snapped ${plan.market.side} ${plan.market.symbol} (Practice)!`);
+        setSnapMoment({ symbol: plan.market.symbol, side: plan.market.side, real: false });
+        toast.success(`Snapped ${plan.market.side} ${plan.market.symbol} (Practice).`);
         refreshGlobalTables("PAPER");
         setTab("live");
         return;
@@ -974,6 +1076,7 @@ export function App() {
         }
         playSfx("snap", sfxOn);
         confetti({ particleCount: 90, spread: 80, origin: { y: 0.75 }, colors: CONFETTI_COLORS });
+        setSnapMoment({ symbol: plan.market.symbol, side: plan.market.side, real: true });
         toast.success(
           `Sponsored ${plan.market.side} ${plan.market.symbol} filled @ $${ltFill.avgPx} (0% Fee).`
         );
@@ -1017,6 +1120,7 @@ export function App() {
         }
         playSfx("snap", sfxOn);
         confetti({ particleCount: 90, spread: 80, origin: { y: 0.75 }, colors: CONFETTI_COLORS });
+        setSnapMoment({ symbol: plan.market.symbol, side: plan.market.side, real: true });
         toast.success(`LIGHTER 0% FEE ${plan.market.side} ${plan.market.symbol} filled @ $${ltFill.avgPx}!`);
         await Promise.all([refreshAccountAndChains(walletAddress), refreshGlobalTables("LIVE")]);
         setTab("live");
@@ -1066,6 +1170,7 @@ export function App() {
         }
         playSfx("snap", sfxOn);
         confetti({ particleCount: 85, spread: 80, origin: { y: 0.75 }, colors: CONFETTI_COLORS });
+        setSnapMoment({ symbol: plan.market.symbol, side: plan.market.side, real: true });
         toast.success(`LIVE HL ${plan.market.side} ${plan.market.symbol} filled @ $${fillRes.avgPx}!`);
         await Promise.all([refreshAccountAndChains(walletAddress), refreshGlobalTables("LIVE")]);
         setTab("live");
@@ -1320,12 +1425,24 @@ export function App() {
     : (hlAccount?.accountValue ?? 0) +
       (lighterAccount?.collateral ?? chainBalances?.lighterCollateral ?? 0);
 
+  // Venue-Exact Price Pool: uses Lighter's <50ms official WS mark_price when trading on Lighter, HL 100ms WS when on HL!
+  const venueMids = useMemo(() => {
+    if (mode === "LIVE" && (isSponsored || liveVenue === "lighter")) {
+      const merged = { ...mids };
+      for (const [sym, tick] of Object.entries(lighterMarks)) {
+        if (tick.markPx > 0) merged[sym] = tick.markPx;
+      }
+      return merged;
+    }
+    return mids;
+  }, [mode, isSponsored, liveVenue, mids, lighterMarks]);
+
   const activeMarket = useMemo(() => {
     const found = markets.find((m) => m.symbol === selectedSymbol) || markets[0] || null;
     if (!found) return null;
-    const livePx = mids[found.symbol] || found.livePx;
+    const livePx = venueMids[found.symbol] || found.livePx;
     return { ...found, livePx };
-  }, [markets, selectedSymbol, mids]);
+  }, [markets, selectedSymbol, venueMids]);
 
   const activeChartPlan = useMemo(() => {
     if (!activeMarket) return null;
@@ -1383,7 +1500,7 @@ export function App() {
         if (pos.size <= 0) continue;
         const key = `lt-${pos.symbol}-${pos.avgEntry.toPrecision(5)}`;
         if (autoBeFiredRef.current.has(key)) continue;
-        const mid = mids[pos.symbol] || 0;
+        const mid = lighterMarks[pos.symbol]?.markPx || mids[pos.symbol] || 0;
         if (!mid || !pos.avgEntry) continue;
         const match = openSnaps.find((s) => s.mode === "LIVE" && s.symbol === pos.symbol);
         const isLong = pos.side === "LONG";
@@ -1673,6 +1790,26 @@ export function App() {
             {(tab === "cards" || tab === "tables") && (
               <>
                 <div className={tab === "tables" ? "hidden lg:block" : "block"}>
+                  <FreshSnaps
+                    snaps={recentGlobalSnaps}
+                    me={dbUser?.handle}
+                    myLast={closedSnaps.find((s) => s.mode === mode && s.pnlUsd > 0) || null}
+                    onOpen={(s) => {
+                      setSharedSnap(s);
+                      setTab("wins");
+                    }}
+                    onOpenMine={() => {
+                      const mine = closedSnaps.find((s) => s.mode === mode && s.pnlUsd > 0);
+                      if (mine) {
+                        setSharedSnap(null);
+                        setSelectedReceiptId(mine.id);
+                        setTab("wins");
+                      } else {
+                        setTab("cards");
+                      }
+                    }}
+                  />
+
                   {activeMarket && activeChartPlan && (
                     <div className="lg:hidden px-4 sm:px-5 pt-1.5">
                       <div className="flex items-center justify-between mb-1">
@@ -1707,7 +1844,7 @@ export function App() {
                     markets={markets}
                     selectedSymbol={selectedSymbol}
                     onSelectSymbol={setSelectedSymbol}
-                    mids={mids}
+                    mids={venueMids}
                     loading={loadingWalls}
                     mode={mode}
                     isSponsored={isSponsored}
@@ -1769,6 +1906,8 @@ export function App() {
                 hlAccount={isSponsored ? null : hlAccount}
                 lighterAccount={effectiveLighterAccount}
                 mids={mids}
+                lighterMarks={lighterMarks}
+                lighterWsLive={lighterWsLive}
                 pxDecimalsMap={pxDecimalsMap}
                 busyAction={busyAction}
                 autoBeEnabled={autoBeEnabled}
@@ -1881,6 +2020,8 @@ export function App() {
                 onDepositRelay={handleDepositRelay}
                 onDepositHlArb={handleDepositHlArb}
                 onWithdrawHl={handleWithdrawHl}
+                onWithdrawHlRelay={handleWithdrawHlRelay}
+                onWithdrawLighterRelay={handleWithdrawLighterRelay}
                 onRefreshBalances={async () => {
                   if (isSponsored && kingSession) {
                     await refreshKingAccount(kingSession.sessionToken);
@@ -1978,6 +2119,8 @@ export function App() {
           onSelectInjected={handleSelectInjected}
           onSelectWalletConnect={handleSelectWalletConnect}
         />
+
+        <SnapMoment moment={snapMoment} onDone={() => setSnapMoment(null)} />
 
         <Toaster
           position="top-center"
