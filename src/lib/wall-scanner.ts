@@ -46,6 +46,9 @@ export interface MarketWallSnapshot {
   side: "LONG" | "SHORT";
   vibeTag: string;
   confidence: number;
+  /** A+ / B are tradeable; WAIT = no clean setup; BLOCKED = regime filter says no. */
+  grade?: "A+" | "B" | "WAIT" | "BLOCKED";
+  tradeable?: boolean;
 }
 
 export interface ComputedScalpPlan {

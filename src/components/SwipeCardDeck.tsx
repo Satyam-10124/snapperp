@@ -9,8 +9,17 @@ import Teddy from "./Teddy";
 
 const RISK_CHIPS = [1, 2, 5, 10];
 
+const GRADE_STYLE: Record<string, { label: string; cls: string; title: string }> = {
+  "A+": { label: "A+ setup", cls: "bg-long text-ink border-ink", title: "Strongest agreement across walls, flow, structure and funding" },
+  B: { label: "B setup", cls: "bg-aqua text-ink border-ink", title: "Decent agreement, smaller edge" },
+  WAIT: { label: "No trade", cls: "bg-ground text-muted border-ink/30", title: "Signals disagree. Ted waits." },
+  BLOCKED: { label: "Blocked", cls: "bg-lemon text-ink border-ink", title: "Regime filter: squeeze or BTC-crash risk" },
+};
+const gradeOf = (m: MarketWallSnapshot) => m.grade ?? (m.blocked ? "BLOCKED" : Math.abs(m.pillarScore ?? 0) >= 34 ? "A+" : Math.abs(m.pillarScore ?? 0) >= 18 ? "B" : "WAIT");
+
 function tedCommentary(m: MarketWallSnapshot): string {
   if (m.blocked) return `5-Pillar Shield: ${m.verdict || "Wait for cleaner regime"}.`;
+  if (gradeOf(m) === "WAIT") return "Signals disagree here. Ted sits this one out 🐾";
   const sc = m.pillarScore ?? m.compositeWallPct;
   if (Math.abs(sc) >= 34) {
     return `★ 5-Pillar A+ ${m.side}! Score ${sc >= 0 ? "+" : ""}${sc.toFixed(0)} · ATR-sized.`;
@@ -107,6 +116,12 @@ export default function SwipeCardDeck({
       : undefined;
   const plan = buildScalpPlan(liveMarket, riskUsd, maxNotionalCap);
   const isLong = market.side === "LONG";
+  const canTrade = gradeOf(market) === "A+" || gradeOf(market) === "B";
+  // Real money only on graded setups. Practice can still try weak ones (that's how you learn why they're weak).
+  const guardedSnap = () => {
+    if (!canTrade && mode !== "PAPER") return;
+    void onSnap(plan);
+  };
 
   const skip = () => {
     onSwipeSound();
@@ -139,7 +154,7 @@ export default function SwipeCardDeck({
               if (first) onSelectSymbol(first.symbol);
             }}
             className={`px-2.5 py-1 rounded-full text-[11px] font-black border-2 border-ink press ${
-              catFilter === c.id ? "bg-lemon text-ink" : "bg-white text-muted"
+              catFilter === c.id ? "bg-lemon text-ink" : "bg-card text-muted"
             }`}
           >
             {c.label}
@@ -157,7 +172,7 @@ export default function SwipeCardDeck({
               key={c.symbol}
               onClick={() => selectCoin(c.symbol)}
               className={`shrink-0 h-9 px-2.5 rounded-[13px] font-extrabold text-[12.5px] sticker-sm press flex items-center gap-1.5 ${
-                active ? "bg-aqua text-ink" : "bg-white text-ink"
+                active ? "bg-aqua text-ink" : "bg-card text-ink"
               }`}
             >
               <span
@@ -182,7 +197,7 @@ export default function SwipeCardDeck({
             key={`${market.symbol}-${safeIdx}`}
             isLong={isLong}
             onSkip={skip}
-            onSnap={() => onSnap(plan)}
+            onSnap={guardedSnap}
           >
             {/* Card Header */}
             <div className="flex items-center justify-between gap-2 min-w-0">
@@ -199,8 +214,11 @@ export default function SwipeCardDeck({
                     <span className="font-display font-bold text-[18px] leading-tight">
                       {market.symbol}-PERP
                     </span>
-                    <span className="text-[10px] font-extrabold px-1.5 py-0.5 rounded-full bg-ground border border-ink/25 text-muted">
-                      {market.confidence}%
+                    <span
+                      title={GRADE_STYLE[gradeOf(market)].title}
+                      className={`text-[10px] font-black px-1.5 py-0.5 rounded-full border ${GRADE_STYLE[gradeOf(market)].cls}`}
+                    >
+                      {GRADE_STYLE[gradeOf(market)].label}
                     </span>
                   </div>
                   <div className="flex items-center gap-1.5 text-[12px] font-extrabold">
@@ -258,7 +276,7 @@ export default function SwipeCardDeck({
                   {tedCommentary(market)}
                 </span>
               </div>
-              <span className="shrink-0 text-[10.5px] font-black px-2 py-0.5 rounded-full bg-white border border-ink">
+              <span className="shrink-0 text-[10.5px] font-black px-2 py-0.5 rounded-full bg-card border border-ink">
                 {market.vibeTag}
               </span>
             </div>
@@ -356,8 +374,8 @@ export default function SwipeCardDeck({
                     aria-pressed={v === riskUsd}
                     className={`h-11 rounded-[14px] font-display font-semibold text-base border-[2.5px] press ${
                       v === riskUsd
-                        ? "bg-lemon border-ink shadow-[2px_2px_0_#16122b]"
-                        : "bg-white border-[#C9BFEE]"
+                        ? "bg-lemon border-ink shadow-[2px_2px_0_rgb(var(--c-shadow))]"
+                        : "bg-card border-[#C9BFEE]"
                     }`}
                   >
                     ${v}
@@ -374,7 +392,7 @@ export default function SwipeCardDeck({
               <span>
                 Target <span className="text-long-ink">+${plan.rewardUsd.toFixed(2)}</span>
               </span>
-              <span className="px-2 py-0.5 rounded-full bg-white border border-ink text-[#5B4A9E] text-[11px]">
+              <span className="px-2 py-0.5 rounded-full bg-card border border-ink text-[#5B4A9E] text-[11px]">
                 {plan.rr.toFixed(2)}R
               </span>
             </div>
@@ -390,8 +408,8 @@ export default function SwipeCardDeck({
             onClick={() => onChangeLiveVenue("lighter")}
             className={`px-3 py-2 rounded-[16px] border-2 border-ink text-left press transition-colors ${
               liveVenue === "lighter"
-                ? "bg-long-tint shadow-[2px_2px_0_#16122b]"
-                : "bg-white opacity-80"
+                ? "bg-long-tint shadow-[2px_2px_0_rgb(var(--c-shadow))]"
+                : "bg-card opacity-80"
             }`}
           >
             <div className="flex items-center justify-between text-xs font-black">
@@ -410,8 +428,8 @@ export default function SwipeCardDeck({
             onClick={() => onChangeLiveVenue("hyperliquid")}
             className={`px-3 py-2 rounded-[16px] border-2 border-ink text-left press transition-colors ${
               liveVenue === "hyperliquid"
-                ? "bg-aqua shadow-[2px_2px_0_#16122b]"
-                : "bg-white opacity-80"
+                ? "bg-aqua shadow-[2px_2px_0_rgb(var(--c-shadow))]"
+                : "bg-card opacity-80"
             }`}
           >
             <div className="flex items-center justify-between text-xs font-black">
@@ -431,26 +449,31 @@ export default function SwipeCardDeck({
           onClick={skip}
           aria-label="Skip card"
           title="Skip to next wall"
-          className="w-14 h-14 rounded-[20px] bg-white sticker press flex items-center justify-center shrink-0"
+          className="w-14 h-14 rounded-[20px] bg-card sticker press flex items-center justify-center shrink-0"
         >
           <svg width="22" height="22" viewBox="0 0 24 24" aria-hidden="true">
-            <path d="M6 6l12 12M18 6L6 18" stroke="#56507A" strokeWidth="2.8" strokeLinecap="round" />
+            <path d="M6 6l12 12M18 6L6 18" stroke="rgb(var(--c-muted))" strokeWidth="2.8" strokeLinecap="round" />
           </svg>
         </button>
 
         <button
-          onClick={() => onSnap(plan)}
-          disabled={busy}
-          className={`flex-1 h-14 rounded-[20px] sticker press flex items-center justify-center gap-2 font-display font-bold text-[18px] text-ink ${
-            isLong ? "bg-long" : "bg-short"
+          onClick={guardedSnap}
+          disabled={busy || (!canTrade && mode !== "PAPER")}
+          title={!canTrade ? "No clean setup on this card" : undefined}
+          className={`flex-1 h-14 rounded-[20px] sticker press flex items-center justify-center gap-2 font-display font-bold text-ink ${
+            !canTrade ? "bg-ground text-[15px]" : isLong ? "bg-long text-[18px]" : "bg-short text-[18px]"
           }`}
         >
-          <Bolt />
+          {canTrade && <Bolt />}
           {busy
             ? "Snapping…"
-            : mode === "PAPER"
-              ? `Practice ${isLong ? "Long" : "Short"}`
-              : `Snap ${isLong ? "Long" : "Short"} · ${liveVenue === "lighter" ? "0% Fee" : "HL"}`}
+            : !canTrade
+              ? mode === "PAPER"
+                ? `Practice anyway · weak setup`
+                : `Ted waits · no clean setup 🐾`
+              : mode === "PAPER"
+                ? `Practice ${isLong ? "Long" : "Short"}`
+                : `Snap ${isLong ? "Long" : "Short"} · ${liveVenue === "lighter" ? "0% Fee" : "HL"}`}
         </button>
       </div>
 
@@ -492,7 +515,7 @@ function SwipeableStickerCard({
 
   return (
     <motion.div
-      className="relative w-full max-w-full overflow-hidden bg-white rounded-blob sticker p-4 flex flex-col gap-3 touch-pan-y select-none cursor-grab active:cursor-grabbing"
+      className="relative w-full max-w-full overflow-hidden bg-card rounded-blob sticker p-4 flex flex-col gap-3 touch-pan-y select-none cursor-grab active:cursor-grabbing"
       style={{ x, rotate }}
       drag="x"
       dragConstraints={{ left: 0, right: 0 }}
@@ -508,7 +531,7 @@ function SwipeableStickerCard({
     >
       <motion.div
         style={{ opacity: snapOpacity }}
-        className={`pointer-events-none absolute top-5 left-5 z-20 px-3 py-1 rounded-xl border-[2.5px] border-ink font-display font-bold text-lg -rotate-12 shadow-[3px_3px_0_#16122b] ${
+        className={`pointer-events-none absolute top-5 left-5 z-20 px-3 py-1 rounded-xl border-[2.5px] border-ink font-display font-bold text-lg -rotate-12 shadow-[3px_3px_0_rgb(var(--c-shadow))] ${
           isLong ? "bg-long text-ink" : "bg-short text-ink"
         }`}
       >
@@ -517,7 +540,7 @@ function SwipeableStickerCard({
 
       <motion.div
         style={{ opacity: skipOpacity }}
-        className="pointer-events-none absolute top-5 right-5 z-20 px-3 py-1 rounded-xl border-[2.5px] border-ink bg-lemon text-ink font-display font-bold text-lg rotate-12 shadow-[3px_3px_0_#16122b]"
+        className="pointer-events-none absolute top-5 right-5 z-20 px-3 py-1 rounded-xl border-[2.5px] border-ink bg-lemon text-ink font-display font-bold text-lg rotate-12 shadow-[3px_3px_0_rgb(var(--c-shadow))]"
       >
         NEXT →
       </motion.div>
