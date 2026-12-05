@@ -3,7 +3,7 @@
 import type { CSSProperties } from "react";
 import type { TeddyOutfit } from "./Teddy";
 
-export type TedPose = "sit" | "phone" | "detect" | "zen" | "win";
+export type TedPose = "sit" | "phone" | "detect" | "zen" | "win" | "sad";
 
 const INK = "#16122B";
 const HOOD = "#0F3D36";
@@ -67,6 +67,19 @@ function Arms({ pose }: { pose: TedPose }) {
 }
 
 function Eyes({ pose }: { pose: TedPose }) {
+  if (pose === "sad")
+    return (
+      <g>
+        <path d="M35 44q6-1 12-6M73 38q6 5 12 6" stroke={INK} strokeWidth="2.6" fill="none" strokeLinecap="round" />
+        <ellipse cx="43" cy="55" rx="6.5" ry="8" fill={INK} />
+        <ellipse cx="77" cy="55" rx="6.5" ry="8" fill={INK} />
+        <circle cx="45.5" cy="51.5" r="2.8" fill="#fff" />
+        <circle cx="79.5" cy="51.5" r="2.8" fill="#fff" />
+        <circle cx="41.5" cy="58.5" r="1.3" fill="#fff" />
+        <circle cx="75.5" cy="58.5" r="1.3" fill="#fff" />
+        <path d="M37 62q-3 6 0 10q3-4 0-10z" fill="#8FD3FF" stroke={INK} strokeWidth="1.4" />
+      </g>
+    );
   if (pose === "zen")
     return <path d="M36 56q6 5 12 0M72 56q6 5 12 0" stroke={INK} strokeWidth="3" fill="none" strokeLinecap="round" />;
   if (pose === "win")
@@ -144,7 +157,9 @@ export default function HoodieTed({
 }) {
   const h = Math.round((size * 146) / 120);
   const mouth =
-    pose === "win" ? (
+    pose === "sad" ? (
+      <path d="M53 75q7-6 14 0" stroke={INK} strokeWidth="2.4" fill="none" strokeLinecap="round" />
+    ) : pose === "win" ? (
       <path d="M52 71q8 9 16 0z" fill="#FF7A7A" stroke={INK} strokeWidth="2.2" strokeLinejoin="round" />
     ) : pose === "zen" ? (
       <path d="M55 72q5 3 10 0" stroke={INK} strokeWidth="2.2" fill="none" strokeLinecap="round" />

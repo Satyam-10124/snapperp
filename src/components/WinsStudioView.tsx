@@ -3,7 +3,8 @@ import { toPng } from "html-to-image";
 import { toast } from "sonner";
 import { Copy, Download, ArrowLeft } from "lucide-react";
 import type { DbSnapRecord, DbUserProfile } from "../lib/api";
-import HoodieTed, { Pip, TealScene } from "./HoodieTed";
+import HoodieTed, { Pip } from "./HoodieTed";
+import { Brio, Mochi, OutcomeScene, OUTCOME_LINE, tradeOutcome } from "./MarketBuddies";
 import { Flame, fmtPx, fmtPnl } from "./Bits";
 
 const APP_ORIGIN =
@@ -74,9 +75,10 @@ export default function WinsStudioView({
   const hasFees = (activeTrade.feeUsd || 0) > 0;
   const grossPnl = activeTrade.grossPnlUsd ?? activeTrade.pnlUsd;
   const headlinePnl = activeTrade.mode === "LIVE" && hasFees ? grossPnl : activeTrade.pnlUsd;
-  const isWin = headlinePnl >= 0;
+  const outcome = tradeOutcome(headlinePnl, activeTrade.rMultiple);
+  const isWin = outcome !== "loss";
   // Holo foil for clean wins: target hit, or 1.5R or better. Rare on purpose, so it means something.
-  const isHolo = isWin && headlinePnl > 0 && (activeTrade.reason === "TP_HIT" || activeTrade.rMultiple >= 1.5);
+  const isHolo = outcome === "win" && (activeTrade.reason === "TP_HIT" || activeTrade.rMultiple >= 1.5);
   const pnlText = fmtPnl(headlinePnl);
   const shareUrl = `${APP_ORIGIN}/?snap=${encodeURIComponent(activeTrade.id)}&ref=${encodeURIComponent(refCode)}`;
   const shareCopy = `${activeTrade.symbol} 3-DEX wall scalp · ${pnlText} (${activeTrade.rMultiple >= 0 ? "+" : ""}${activeTrade.rMultiple.toFixed(2)}R) on SnapPerp 🧸⚡`;
@@ -168,9 +170,15 @@ export default function WinsStudioView({
           </span>
         )}
         <div className="relative w-full h-[156px] rounded-[22px] border-2 border-black overflow-hidden">
-          <TealScene cx={0.5} cy={0.55} rings={7} />
+          <OutcomeScene outcome={outcome} />
           <div className="absolute inset-x-0 -bottom-2 flex justify-center">
-            <HoodieTed pose={isWin ? "win" : "zen"} size={120} label={isWin ? "Ted celebrating" : "Ted shrugging it off"} />
+            {outcome === "win" ? (
+              <Brio size={112} label="Brio the bull celebrating a win" />
+            ) : outcome === "loss" ? (
+              <HoodieTed pose="sad" size={116} label="Ted, sad but safe: the stop held" />
+            ) : (
+              <Mochi size={108} label="Mochi the cat dozing: scratch trade" />
+            )}
           </div>
           {isHolo && (
             <div className="absolute left-3 bottom-3 bob">
@@ -190,9 +198,9 @@ export default function WinsStudioView({
               <span className="text-[7.5px] font-black text-[#97FCE4] leading-tight text-center">VERIFIED<br />ON-CHAIN</span>
             </div>
           )}
-          {!isWin && (
+          {outcome !== "win" && (
             <span className="absolute right-3 top-3 text-[10.5px] font-black bg-white text-[#16122B] border-2 border-[#16122B] rounded-full px-2 py-0.5">
-              Stop did its job
+              {outcome === "loss" ? "Max loss held" : "Capital safe"}
             </span>
           )}
         </div>
@@ -206,10 +214,14 @@ export default function WinsStudioView({
         </div>
         <div
           className={`font-display font-bold text-[48px] leading-none ${
-            isWin ? "text-long-ink" : "text-short-ink"
+            outcome === "win" ? "text-long-ink" : outcome === "loss" ? "text-short-ink" : "text-[#2F5E8C]"
           }`}
         >
           {pnlText}
+        </div>
+        <div className="w-full flex items-center gap-2 rounded-[14px] border-2 border-[#16122B] bg-[#F6F3FF] px-2.5 py-1.5">
+          <HoodieTed pose={outcome === "loss" ? "sad" : "sit"} size={28} label="Ted" />
+          <span className="text-[12.5px] font-black text-[#16122B]">“{OUTCOME_LINE[outcome]}”</span>
         </div>
         {hasFees && (
           <div className="text-[11px] font-mono font-bold text-muted">
