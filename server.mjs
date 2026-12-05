@@ -800,6 +800,110 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, getLeaderboard(limit, mode));
     }
 
+    // ─── 1-Tap Non-Custodial Lighter 0.00%-Fee Session Registration (Official ChangePubKey Flow) ───
+    if (url.pathname === "/api/lighter/prepare-session" && req.method === "POST") {
+      const body = await readJson(req);
+      let accIdx = Number(body.accountIndex || 0);
+      const addr = String(body.address || "").trim();
+      const keyIdx = Math.min(254, Math.max(4, Math.round(Number(body.apiKeyIndex || 42))));
+
+      if (!accIdx && /^0x[a-fA-F0-9]{40}$/.test(addr)) {
+        const accJson = await getJson(`${LIGHTER_REST}/api/v1/account?by=l1_address&value=${addr}`);
+        accIdx = Number(accJson?.accounts?.[0]?.index || 0);
+      }
+      if (!Number.isInteger(accIdx) || accIdx <= 0) {
+        return sendJson(res, 400, {
+          ok: false,
+          error: "No Lighter L2 account found for this wallet yet. Deposit >= $2 USDC to Lighter first to create your free L2 account.",
+        });
+      }
+
+      const py = `
+import asyncio, ctypes, json, os, urllib.request
+import lighter
+from lighter.signer_client import decode_and_free
+
+BASE = "${LIGHTER_REST}"
+acc_idx = int(os.environ["LT_ACC_IDX"])
+key_idx = int(os.environ["LT_KEY_IDX"])
+
+async def main():
+    priv, pub, err = lighter.create_api_key()
+    if err:
+        print(json.dumps({"ok": False, "error": f"Keygen failed: {err}"}))
+        return
+    nonce_data = json.loads(urllib.request.urlopen(f"{BASE}/api/v1/nextNonce?account_index={acc_idx}&api_key_index={key_idx}", timeout=10).read())
+    nonce = int(nonce_data.get("nonce", 0))
+    client = lighter.SignerClient(url=BASE, account_index=acc_idx, api_private_keys={key_idx: priv})
+    try:
+        res = client.signer.SignChangePubKey(ctypes.c_char_p(pub.encode("utf-8")), 0, nonce, key_idx, acc_idx)
+        err_str = decode_and_free(res.err)
+        tx_info = decode_and_free(res.txInfo)
+        msg = decode_and_free(res.messageToSign)
+        if err_str:
+            print(json.dumps({"ok": False, "error": err_str}))
+            return
+        print(json.dumps({
+            "ok": True,
+            "accountIndex": acc_idx,
+            "apiKeyIndex": key_idx,
+            "apiPrivateKey": priv,
+            "apiPublicKey": pub,
+            "txType": int(res.txType),
+            "txInfo": tx_info,
+            "messageToSign": msg,
+        }))
+    finally:
+        await client.close()
+
+asyncio.run(main())
+`;
+      const { stdout } = await execFileAsync(resolveLighterPython(), ["-c", py], {
+        timeout: 20_000,
+        env: { ...process.env, LT_ACC_IDX: String(accIdx), LT_KEY_IDX: String(keyIdx) },
+      });
+      const parsed = JSON.parse(stdout.trim());
+      return sendJson(res, parsed.ok ? 200 : 400, parsed);
+    }
+
+    if (url.pathname === "/api/lighter/commit-session" && req.method === "POST") {
+      const body = await readJson(req);
+      const txType = Number(body.txType || 8);
+      const l1Sig = String(body.l1Signature || "").trim();
+      if (!/^0x[a-fA-F0-9]{128,134}$/.test(l1Sig)) {
+        return sendJson(res, 400, { ok: false, error: "Invalid L1 wallet signature." });
+      }
+      let txInfoObj;
+      try {
+        txInfoObj = typeof body.txInfo === "string" ? JSON.parse(body.txInfo) : body.txInfo;
+      } catch {
+        return sendJson(res, 400, { ok: false, error: "Invalid ChangePubKey txInfo payload." });
+      }
+      txInfoObj.L1Sig = l1Sig;
+      const form = new URLSearchParams({
+        tx_type: String(txType),
+        tx_info: JSON.stringify(txInfoObj),
+      });
+      const sendRes = await fetch(`${LIGHTER_REST}/api/v1/sendTx`, {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: form.toString(),
+      });
+      const sendJsonData = await sendRes.json().catch(() => ({}));
+      if (!sendRes.ok || (sendJsonData?.code && Number(sendJsonData.code) !== 200)) {
+        return sendJson(res, 400, {
+          ok: false,
+          error: sendJsonData?.message || sendJsonData?.error || `Lighter sendTx failed (HTTP ${sendRes.status})`,
+          raw: sendJsonData,
+        });
+      }
+      return sendJson(res, 200, {
+        ok: true,
+        txHash: sendJsonData?.tx_hash || sendJsonData?.txHash || "",
+        raw: sendJsonData,
+      });
+    }
+
     // ─── Stateless Non-Custodial Lighter 0.00%-Fee Execution Relay (Supports Crypto + XAU + Stocks!) ───
     if (url.pathname === "/api/lighter/execute" && req.method === "POST") {
       const body = await readJson(req);

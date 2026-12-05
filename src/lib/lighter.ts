@@ -1,3 +1,4 @@
+import type { Address, WalletClient } from "viem";
 import type { ComputedScalpPlan } from "./wall-scanner";
 
 export interface LighterCredentials {
@@ -173,4 +174,58 @@ export async function ratchetRealLighterBe(
     throw new Error(json?.error || "Lighter BE+ ratchet failed");
   }
   return { newSlPx, txHash: String(json.txHash || "") };
+}
+
+/**
+ * 1-Tap Official Lighter ChangePubKey Session Onboarding (Zero manual key copy-paste!):
+ * 1. Requests a fresh Poseidon-Schnorr keypair & ChangePubKey payload (index 42, trading-only)
+ * 2. Prompts the user's connected wallet for ONE standard personal_sign ("Register Lighter Account")
+ * 3. Broadcasts ChangePubKey to Lighter L2 mainnet & stores the trading-only key locally in browser storage.
+ */
+export async function activateLighterOneTapSession(
+  walletClient: WalletClient,
+  address: Address,
+  accountIndex?: number | null,
+  apiKeyIndex = 42
+): Promise<{ creds: LighterCredentials; txHash: string }> {
+  const prepRes = await fetch("/api/lighter/prepare-session", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      address,
+      accountIndex: accountIndex || undefined,
+      apiKeyIndex,
+    }),
+  });
+  const prep = await prepRes.json();
+  if (!prepRes.ok || !prep.ok || !prep.messageToSign || !prep.apiPrivateKey) {
+    throw new Error(prep?.error || "Could not prepare Lighter 1-Tap registration.");
+  }
+
+  const l1Signature = await walletClient.signMessage({
+    account: address,
+    message: String(prep.messageToSign),
+  });
+
+  const commitRes = await fetch("/api/lighter/commit-session", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      txType: prep.txType,
+      txInfo: prep.txInfo,
+      l1Signature,
+    }),
+  });
+  const commit = await commitRes.json();
+  if (!commitRes.ok || !commit.ok) {
+    throw new Error(commit?.error || "Lighter rejected ChangePubKey registration.");
+  }
+
+  const creds: LighterCredentials = {
+    accountIndex: Number(prep.accountIndex),
+    apiKeyIndex: Number(prep.apiKeyIndex),
+    apiPrivateKey: String(prep.apiPrivateKey).replace(/^0x/i, ""),
+  };
+  saveLighterCreds(address, creds);
+  return { creds, txHash: String(commit.txHash || "") };
 }

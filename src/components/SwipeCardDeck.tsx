@@ -1,13 +1,23 @@
 import { useState, type ReactNode } from "react";
 import { AnimatePresence, motion, useMotionValue, useTransform } from "motion/react";
-import { RefreshCw, Sparkles, Info, CandlestickChart, ChevronRight } from "lucide-react";
-import { buildScalpPlan, type AssetCategory, type ComputedScalpPlan, type MarketWallSnapshot } from "../lib/wall-scanner";
+import { RefreshCw, Sparkles, Info, CandlestickChart, ChevronRight, Zap } from "lucide-react";
+import {
+  buildScalpPlan,
+  buildSmartRiskPresets,
+  type AssetCategory,
+  type ComputedScalpPlan,
+  type MarketWallSnapshot,
+} from "../lib/wall-scanner";
 import WallMeter from "./WallMeter";
 import CandleChart from "./CandleChart";
 import { Bolt, Stat, fmtPx } from "./Bits";
 import Teddy from "./Teddy";
 
-const RISK_CHIPS = [1, 2, 5, 10];
+const RR_PRESETS = [
+  { r: 1.8, label: "Scalp 1.8R" },
+  { r: 2.25, label: "Std 2.25R" },
+  { r: 3.0, label: "Run 3.0R" },
+];
 
 function tedCommentary(m: MarketWallSnapshot): string {
   if (m.blocked) return `5-Pillar Shield: ${m.verdict || "Wait for cleaner regime"}.`;
@@ -31,12 +41,14 @@ export default function SwipeCardDeck({
   loading,
   mode,
   liveVenue,
-  onChangeLiveVenue,
   lighterAvailable,
-  hlAvailable,
+  hasLighterKey,
+  onActivateLighterOneTap,
   liveAccountValue,
   riskUsd,
   setRiskUsd,
+  targetR,
+  setTargetR,
   busy,
   onSnap,
   onRefresh,
@@ -49,12 +61,14 @@ export default function SwipeCardDeck({
   loading: boolean;
   mode: "PAPER" | "LIVE";
   liveVenue: "lighter" | "hyperliquid";
-  onChangeLiveVenue: (v: "lighter" | "hyperliquid") => void;
   lighterAvailable: number;
-  hlAvailable: number;
+  hasLighterKey: boolean;
+  onActivateLighterOneTap: () => Promise<void>;
   liveAccountValue?: number;
   riskUsd: number;
   setRiskUsd: (r: number) => void;
+  targetR: number;
+  setTargetR: (r: number) => void;
   busy: boolean;
   onSnap: (plan: ComputedScalpPlan) => Promise<void>;
   onRefresh: () => void;
@@ -105,7 +119,17 @@ export default function SwipeCardDeck({
     mode === "LIVE" && liveAccountValue && liveAccountValue > 0
       ? Math.max(12, liveAccountValue * Math.min(market.maxLeverage || 10, 8) * 0.85)
       : undefined;
-  const plan = buildScalpPlan(liveMarket, riskUsd, maxNotionalCap);
+  const riskChips = buildSmartRiskPresets(liveMarket, maxNotionalCap);
+  const feeBpsRt = mode === "LIVE" && liveVenue === "hyperliquid" ? 8.64 : 0;
+  // Auto-snap effective risk to nearest reachable chip when account equity caps max risk below current riskUsd
+  const effectiveRiskUsd =
+    maxNotionalCap && riskChips.length > 0 && riskUsd > riskChips[riskChips.length - 1].value * 1.05
+      ? riskChips[riskChips.length - 1].value
+      : riskUsd;
+  const plan = buildScalpPlan(liveMarket, effectiveRiskUsd, maxNotionalCap, {
+    targetR,
+    feeBpsRoundTrip: feeBpsRt,
+  });
   const isLong = market.side === "LONG";
 
   const skip = () => {
@@ -335,98 +359,134 @@ export default function SwipeCardDeck({
               </>
             )}
 
-            {/* Risk Chips */}
+            {/* Risk Chips (Dynamically calibrated to real buying power — ZERO duplicate sizing!) */}
             <div>
               <div className="flex items-center justify-between gap-2 text-xs font-extrabold text-muted mb-1.5">
-                <span className="truncate">How much can Ted risk?</span>
+                <span className="truncate">
+                  Risk per snap
+                  {mode === "LIVE" && liveAccountValue ? ` · $${plan.marginUsd.toFixed(2)} margin` : ""}
+                </span>
                 <span className="text-[10.5px] font-mono shrink-0">
-                  {plan.size} {market.symbol} (${plan.notionalUsd.toFixed(0)})
+                  {plan.size} {market.symbol} (${plan.notionalUsd.toFixed(0)} · {plan.leverage}×)
                 </span>
               </div>
-              <div className="grid grid-cols-4 gap-2">
-                {RISK_CHIPS.map((v) => (
-                  <button
-                    key={v}
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setRiskUsd(v);
-                      onSwipeSound();
-                    }}
-                    aria-pressed={v === riskUsd}
-                    className={`h-11 rounded-[14px] font-display font-semibold text-base border-[2.5px] press ${
-                      v === riskUsd
-                        ? "bg-lemon border-ink shadow-[2px_2px_0_#16122b]"
-                        : "bg-white border-[#C9BFEE]"
-                    }`}
-                  >
-                    ${v}
-                  </button>
-                ))}
+              <div className={`grid gap-2 ${riskChips.length === 3 ? "grid-cols-3" : riskChips.length === 2 ? "grid-cols-2" : "grid-cols-4"}`}>
+                {riskChips.map((chip) => {
+                  const isActive = Math.abs(chip.value - effectiveRiskUsd) < 0.03;
+                  return (
+                    <button
+                      key={`${chip.label}-${chip.value}`}
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setRiskUsd(chip.value);
+                        onSwipeSound();
+                      }}
+                      aria-pressed={isActive}
+                      className={`h-11 rounded-[14px] font-display font-semibold text-[14.5px] leading-tight border-[2.5px] press flex flex-col items-center justify-center ${
+                        isActive
+                          ? "bg-lemon border-ink shadow-[2px_2px_0_#16122b]"
+                          : "bg-white border-[#C9BFEE]"
+                      }`}
+                    >
+                      <span>{chip.label}</span>
+                      {chip.sublabel && (
+                        <span className="text-[9px] font-black text-muted uppercase tracking-wide">
+                          {chip.sublabel}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
               </div>
             </div>
 
-            {/* Ice-Blue Risk / Reward Bar */}
-            <div className="flex justify-between items-center gap-1 bg-ice rounded-[14px] px-2.5 py-2 text-[12px] font-extrabold border-2 border-ink">
-              <span>
-                Loss <span className="text-short-ink">-${plan.riskUsd.toFixed(2)}</span>
-              </span>
-              <span>
-                Target <span className="text-long-ink">+${plan.rewardUsd.toFixed(2)}</span>
-              </span>
-              <span className="px-2 py-0.5 rounded-full bg-white border border-ink text-[#5B4A9E] text-[11px]">
-                {plan.rr.toFixed(2)}R
-              </span>
+            {/* Target Style (Scalp 1.8R / Std 2.25R / Runner 3.0R) */}
+            <div className="flex items-center justify-between gap-1.5">
+              <span className="text-[11px] font-extrabold text-muted shrink-0">Target R:R</span>
+              <div className="flex items-center gap-1">
+                {RR_PRESETS.map((p) => {
+                  const on = Math.abs(targetR - p.r) < 0.05;
+                  return (
+                    <button
+                      key={p.r}
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setTargetR(p.r);
+                        onSwipeSound();
+                      }}
+                      className={`px-2 py-0.5 rounded-full text-[10.5px] font-black border-[1.5px] border-ink press ${
+                        on ? "bg-aqua text-ink" : "bg-white text-muted"
+                      }`}
+                    >
+                      {p.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Ice-Blue Net Payoff & Real Fee Bar */}
+            <div className="bg-ice rounded-[14px] px-2.5 py-2 border-2 border-ink flex flex-col gap-1">
+              <div className="flex justify-between items-center gap-1 text-[12px] font-extrabold">
+                <span>
+                  Loss <span className="text-short-ink">-${plan.netRiskUsd.toFixed(2)}</span>
+                </span>
+                <span>
+                  Net TP <span className="text-long-ink">+${plan.netRewardUsd.toFixed(2)}</span>
+                </span>
+                <span className="px-2 py-0.5 rounded-full bg-white border border-ink text-[#5B4A9E] text-[11px]">
+                  {plan.netRr.toFixed(2)}R
+                </span>
+              </div>
+              {mode === "LIVE" && (
+                <div className="flex justify-between items-center text-[10px] font-extrabold text-muted">
+                  <span>
+                    {liveVenue === "lighter" ? (
+                      <span className="text-long-ink">⚡ Lighter Fee: $0.00 (0.00%!)</span>
+                    ) : (
+                      <span>💧 Est. HL Fee: ~${plan.estFeeUsd.toFixed(2)} RT</span>
+                    )}
+                  </span>
+                  <span>
+                    {liveVenue === "hyperliquid" && lighterAvailable >= 2
+                      ? "Switch to Lighter in header to save fees!"
+                      : `SL -${((Math.abs(plan.entryPx - plan.slPx) / plan.entryPx) * 100).toFixed(2)}%`}
+                  </span>
+                </div>
+              )}
             </div>
           </SwipeableStickerCard>
         </AnimatePresence>
       </div>
 
-      {/* Real Mode Execution Venue Picker (Lighter 0% Fee vs Hyperliquid L1) */}
-      {mode === "LIVE" && (
-        <div className="grid grid-cols-2 gap-2 pt-3">
+      {/* Single Non-Duplicated Contextual Lighter 1-Tap Activation Strip (Only shown if Lighter selected & not yet activated) */}
+      {mode === "LIVE" && liveVenue === "lighter" && !hasLighterKey && (
+        <div className="mt-3 bg-lemon rounded-[18px] border-2 border-ink px-3 py-2.5 flex items-center justify-between gap-2 shadow-[2px_2px_0_#16122b]">
+          <div className="min-w-0">
+            <div className="text-[12px] font-black text-ink flex items-center gap-1">
+              <Zap className="w-3.5 h-3.5 shrink-0" /> Unlock 0.00%-Fee 1-Tap Trading
+            </div>
+            <div className="text-[10.5px] font-extrabold text-ink/80 truncate">
+              {lighterAvailable > 0
+                ? `$${lighterAvailable.toFixed(2)} ready on Lighter — sign 1 message (no key copy-paste!).`
+                : "Sign 1 message to register a trading-only Lighter key."}
+            </div>
+          </div>
           <button
             type="button"
-            onClick={() => onChangeLiveVenue("lighter")}
-            className={`px-3 py-2 rounded-[16px] border-2 border-ink text-left press transition-colors ${
-              liveVenue === "lighter"
-                ? "bg-long-tint shadow-[2px_2px_0_#16122b]"
-                : "bg-white opacity-80"
-            }`}
+            disabled={busy}
+            onClick={() => void onActivateLighterOneTap()}
+            className="shrink-0 h-9 px-3 rounded-[12px] bg-white border-2 border-ink font-display font-bold text-xs press"
           >
-            <div className="flex items-center justify-between text-xs font-black">
-              <span>⚡ Lighter</span>
-              <span className="px-1.5 py-0.5 rounded-full bg-lemon border border-ink text-[9.5px]">
-                0% FEE
-              </span>
-            </div>
-            <div className="text-[10.5px] font-extrabold text-long-ink mt-0.5">
-              Free ${lighterAvailable.toFixed(2)}
-            </div>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => onChangeLiveVenue("hyperliquid")}
-            className={`px-3 py-2 rounded-[16px] border-2 border-ink text-left press transition-colors ${
-              liveVenue === "hyperliquid"
-                ? "bg-aqua shadow-[2px_2px_0_#16122b]"
-                : "bg-white opacity-80"
-            }`}
-          >
-            <div className="flex items-center justify-between text-xs font-black">
-              <span>💧 Hyperliquid</span>
-              <span className="text-[9.5px] font-bold text-muted">L1</span>
-            </div>
-            <div className="text-[10.5px] font-extrabold text-ink mt-0.5">
-              Free ${hlAvailable.toFixed(2)}
-            </div>
+            {busy ? "Signing…" : "Enable 0%"}
           </button>
         </div>
       )}
 
       {/* Big Tactile Skip + Snap Action Row */}
-      <div className="flex gap-2.5 pt-4">
+      <div className="flex gap-2.5 pt-3.5">
         <button
           onClick={skip}
           aria-label="Skip card"
@@ -439,18 +499,30 @@ export default function SwipeCardDeck({
         </button>
 
         <button
-          onClick={() => onSnap(plan)}
+          onClick={() => {
+            if (mode === "LIVE" && liveVenue === "lighter" && !hasLighterKey) {
+              void onActivateLighterOneTap();
+            } else {
+              void onSnap(plan);
+            }
+          }}
           disabled={busy}
-          className={`flex-1 h-14 rounded-[20px] sticker press flex items-center justify-center gap-2 font-display font-bold text-[18px] text-ink ${
-            isLong ? "bg-long" : "bg-short"
+          className={`flex-1 h-14 rounded-[20px] sticker press flex items-center justify-center gap-2 font-display font-bold text-[17.5px] text-ink ${
+            mode === "LIVE" && liveVenue === "lighter" && !hasLighterKey
+              ? "bg-lemon"
+              : isLong
+                ? "bg-long"
+                : "bg-short"
           }`}
         >
           <Bolt />
           {busy
-            ? "Snapping…"
+            ? "Working…"
             : mode === "PAPER"
               ? `Practice ${isLong ? "Long" : "Short"}`
-              : `Snap ${isLong ? "Long" : "Short"} · ${liveVenue === "lighter" ? "0% Fee" : "HL"}`}
+              : liveVenue === "lighter" && !hasLighterKey
+                ? "Activate Lighter 0% (1-Tap)"
+                : `Snap ${isLong ? "Long" : "Short"} · ${liveVenue === "lighter" ? "0% Fee" : "HL"}`}
         </button>
       </div>
 

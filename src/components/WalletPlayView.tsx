@@ -49,6 +49,7 @@ export default function WalletPlayView({
   onSaveHandle,
   onOpenConnectModal,
   onDisconnectWallet,
+  onActivateLighterOneTap,
   onSaveLighterCreds,
   onClearLighterCreds,
   onEnableOneTap,
@@ -77,6 +78,7 @@ export default function WalletPlayView({
   onSaveHandle: (newHandle: string) => Promise<void>;
   onOpenConnectModal: () => void;
   onDisconnectWallet: () => Promise<void>;
+  onActivateLighterOneTap: () => Promise<void>;
   onSaveLighterCreds: (creds: LighterCredentials) => void;
   onClearLighterCreds: () => void;
   onEnableOneTap: () => Promise<void>;
@@ -508,14 +510,31 @@ export default function WalletPlayView({
                         </button>
                       </div>
                     ) : (
-                      <button
-                        onClick={() => setShowLighterKeyForm((v) => !v)}
-                        className="text-[11px] font-black px-2.5 py-1 rounded-full bg-lemon border border-ink press"
-                      >
-                        {showLighterKeyForm ? "Hide" : "Connect Key"}
-                      </button>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          onClick={() => void onActivateLighterOneTap()}
+                          disabled={busyAction === "lt-onetap"}
+                          className="text-[11px] font-black px-2.5 py-1 rounded-full bg-lemon border border-ink press"
+                        >
+                          {busyAction === "lt-onetap" ? "Signing…" : "⚡ 1-Tap Enable"}
+                        </button>
+                        <button
+                          onClick={() => setShowLighterKeyForm((v) => !v)}
+                          className="text-[10.5px] font-bold px-2 py-1 rounded-full bg-white border border-ink/50 text-muted press"
+                        >
+                          {showLighterKeyForm ? "Hide" : "Manual"}
+                        </button>
+                      </div>
                     )}
                   </div>
+
+                  {!lighterCreds && !showLighterKeyForm && (
+                    <div className="text-[11px] font-bold text-ink/80 leading-snug">
+                      Zero copy-paste! Tap <strong>⚡ 1-Tap Enable</strong> to sign one official Lighter{" "}
+                      <code className="font-mono text-[10px]">ChangePubKey</code> message — creates a browser-only
+                      trading key (index 42, <strong>cannot withdraw</strong>) for <strong>0.00% fee</strong> scalps!
+                    </div>
+                  )}
 
                   {showLighterKeyForm && !lighterCreds && (
                     <div className="flex flex-col gap-2 pt-1">

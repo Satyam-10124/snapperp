@@ -144,6 +144,9 @@ export default function LiveGuardView({
                     >
                       {fmtPnl(upnl)}
                     </div>
+                    <div className="text-[10.5px] font-extrabold text-muted">
+                      Live 100ms WS Mark · Practice play money
+                    </div>
                   </div>
                   <Teddy size={74} mood={upnl > riskUsd * 0.5 ? "hype" : upnl >= 0 ? "guard" : "idle"} />
                 </div>
@@ -271,6 +274,9 @@ export default function LiveGuardView({
                     >
                       {fmtPnl(upnl)}
                     </div>
+                    <div className="text-[10.5px] font-extrabold text-long-ink">
+                      ⚡ Net = Gross · $0.00 Lighter close fee!
+                    </div>
                   </div>
                   <Teddy size={74} mood={upnl >= 0 ? "guard" : "idle"} />
                 </div>
@@ -325,6 +331,8 @@ export default function LiveGuardView({
             mid > 0 && pos.entryPx > 0
               ? (isLong ? mid - pos.entryPx : pos.entryPx - mid) * pos.size
               : pos.uPnL;
+          const closeFeeEst = Math.abs(pos.size * (mid || pos.entryPx)) * 0.000432;
+          const netCloseEst = upnl - closeFeeEst;
           const pxDec = pxDecimalsMap[pos.coin] ?? 2;
           const slApprox = isLong ? pos.entryPx * 0.992 : pos.entryPx * 1.008;
           const tpApprox = isLong ? pos.entryPx * 1.016 : pos.entryPx * 0.984;
@@ -343,6 +351,13 @@ export default function LiveGuardView({
                       }`}
                     >
                       {fmtPnl(upnl)}
+                    </div>
+                    <div className="text-[10.5px] font-extrabold text-muted">
+                      Live Mark uPnL · Net if closed now:{" "}
+                      <span className={netCloseEst >= 0 ? "text-long-ink" : "text-short-ink"}>
+                        {fmtPnl(netCloseEst)}
+                      </span>{" "}
+                      (est. fee -${closeFeeEst.toFixed(3)})
                     </div>
                   </div>
                   <Teddy size={74} mood={upnl >= 0 ? "guard" : "idle"} />

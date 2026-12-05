@@ -53,6 +53,7 @@ export default function CandleChart({
   slPx,
   tpPx,
   side,
+  wsLive = false,
   compact = false,
   className = "",
 }: {
@@ -63,6 +64,7 @@ export default function CandleChart({
   slPx?: number;
   tpPx?: number;
   side?: "LONG" | "SHORT";
+  wsLive?: boolean;
   compact?: boolean;
   className?: string;
 }) {
@@ -383,6 +385,12 @@ export default function CandleChart({
         <div className="flex items-center gap-1.5 min-w-0">
           <span className="font-display font-bold text-sm leading-none">{symbol}-PERP</span>
           <span className="font-mono text-xs font-bold text-ink">{fmtPx(displayPx, pxDecimals)}</span>
+          {wsLive && (
+            <span className="inline-flex items-center gap-1 text-[9.5px] font-black px-1.5 py-0.5 rounded-full bg-long-tint text-long-ink border border-ink">
+              <span className="w-1.5 h-1.5 rounded-full bg-long animate-pulse" />
+              LIVE
+            </span>
+          )}
           {side && !compact && (
             <span
               className={`text-[10.5px] font-extrabold px-2 py-0.5 rounded-full border border-ink ${

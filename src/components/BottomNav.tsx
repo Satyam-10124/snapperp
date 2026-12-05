@@ -3,7 +3,7 @@ export type AppTab = "cards" | "live" | "tables" | "wins" | "wallet";
 const TABS: Array<{ id: AppTab; label: string; icon: JSX.Element }> = [
   {
     id: "cards",
-    label: "Cards",
+    label: "Trade",
     icon: (
       <>
         <rect x="4" y="3" width="13" height="17" rx="3" />
@@ -13,12 +13,12 @@ const TABS: Array<{ id: AppTab; label: string; icon: JSX.Element }> = [
   },
   {
     id: "live",
-    label: "Live",
+    label: "Open",
     icon: <path d="M3 17l5-6 4 4 8-9" />,
   },
   {
     id: "tables",
-    label: "Tables",
+    label: "Markets",
     icon: (
       <>
         <rect x="3" y="4" width="18" height="16" rx="2.5" />
@@ -28,7 +28,7 @@ const TABS: Array<{ id: AppTab; label: string; icon: JSX.Element }> = [
   },
   {
     id: "wins",
-    label: "Wins",
+    label: "History",
     icon: <path d="M6 3h12v18l-3-2-3 2-3-2-3 2z" />,
   },
   {

@@ -46,6 +46,7 @@ import {
   type LiveHlPosition,
 } from "./lib/hyperliquid";
 import {
+  activateLighterOneTapSession,
   clearLighterCreds,
   closeRealLighterPosition,
   executeRealLighterScalp,
@@ -57,6 +58,7 @@ import {
   type LiveLighterAccountState,
   type LiveLighterPosition,
 } from "./lib/lighter";
+import { startHyperliquidLiveStream } from "./lib/live-ws";
 import {
   connectInjectedWallet,
   connectWalletConnect,
@@ -108,6 +110,8 @@ export function App() {
     }
   });
   const [riskUsd, setRiskUsd] = useState<number>(2);
+  const [targetR, setTargetR] = useState<number>(2.25);
+  const [wsConnected, setWsConnected] = useState<boolean>(false);
   const [sfxOn, setSfxOn] = useState<boolean>(true);
   const [selectedSymbol, setSelectedSymbol] = useState<string>("HYPE");
   const [selectedReceiptId, setSelectedReceiptId] = useState<string | null>(null);
@@ -286,6 +290,23 @@ export function App() {
     },
     [applySession, refreshGlobalTables, sfxOn]
   );
+
+  // Direct Browser-to-Hyperliquid Sub-100ms WebSocket (All 18 native + HIP-3 xyz prices + instant user fill push!)
+  useEffect(() => {
+    const stopWs = startHyperliquidLiveStream(walletAddress, {
+      onMids: (patch) => {
+        midsRef.current = { ...midsRef.current, ...patch };
+        setMids((prev) => ({ ...prev, ...patch }));
+      },
+      onUserStateEvent: () => {
+        if (walletAddress) {
+          void refreshAccountAndChains(walletAddress);
+        }
+      },
+      onStatus: setWsConnected,
+    });
+    return stopWs;
+  }, [walletAddress, refreshAccountAndChains]);
 
   // Handle Privy wallet session sync (Phone Email/Google/Telegram + Embedded Wallet!)
   const handlePrivyWalletReady = useCallback(
@@ -602,6 +623,42 @@ export function App() {
     } catch (e: unknown) {
       toast.error((e as Error)?.message || "Invalid handle");
       throw e;
+    }
+  }
+
+  async function handleActivateLighterOneTap() {
+    if (!walletClient || !walletAddress) {
+      setConnectModalOpen(true);
+      return;
+    }
+    if (!lighterAccount?.found || !lighterAccount.accountIndex) {
+      toast.error(
+        "No Lighter L2 account found yet — deposit >= $2 USDC in the Wallet tab first to activate your free L2 account!"
+      );
+      setTab("wallet");
+      return;
+    }
+    setBusyAction("lt-onetap");
+    try {
+      const { creds } = await activateLighterOneTapSession(
+        walletClient,
+        walletAddress,
+        lighterAccount.accountIndex,
+        42
+      );
+      setLighterCreds(creds);
+      userPickedVenueRef.current = true;
+      setLiveVenue("lighter");
+      playSfx("win", sfxOn);
+      confetti({ particleCount: 75, spread: 75, origin: { y: 0.7 }, colors: CONFETTI_COLORS });
+      toast.success(
+        `⚡ Lighter 0.00%-Fee 1-Tap ARMED (Key #${creds.apiKeyIndex})! Zero maker & taker fees forever.`
+      );
+      await refreshAccountAndChains(walletAddress);
+    } catch (e: unknown) {
+      toast.error((e as Error)?.message || "Lighter 1-Tap registration cancelled");
+    } finally {
+      setBusyAction(null);
     }
   }
 
@@ -1071,8 +1128,9 @@ export function App() {
       mode === "LIVE" && activeVenueFreeUsd > 0
         ? Math.max(12, activeVenueFreeUsd * Math.min(activeMarket.maxLeverage || 10, 8) * 0.85)
         : undefined;
-    return buildScalpPlan(activeMarket, riskUsd, maxCap);
-  }, [activeMarket, riskUsd, mode, activeVenueFreeUsd]);
+    const feeBpsRt = mode === "LIVE" && liveVenue === "hyperliquid" ? 8.64 : 0;
+    return buildScalpPlan(activeMarket, riskUsd, maxCap, { targetR, feeBpsRoundTrip: feeBpsRt });
+  }, [activeMarket, riskUsd, targetR, mode, liveVenue, activeVenueFreeUsd]);
 
   const headerMood: TeddyMood =
     liveCount > 0
@@ -1175,8 +1233,8 @@ export function App() {
               {[
                 { id: "cards" as const, label: isLiveMode ? "Trade" : "Practice" },
                 { id: "live" as const, label: liveCount > 0 ? `Open (${liveCount})` : "Open" },
-                { id: "wins" as const, label: "Receipts" },
-                { id: "wallet" as const, label: isLiveMode ? "Funds & Keys" : "Challenge" },
+                { id: "wins" as const, label: "History" },
+                { id: "wallet" as const, label: isLiveMode ? "Wallet & 0% Key" : "Challenge" },
               ].map((t) => (
                 <button
                   key={t.id}
@@ -1286,6 +1344,7 @@ export function App() {
                           slPx={activeChartPlan.slPx}
                           tpPx={activeChartPlan.tpPx}
                           side={activeMarket.side}
+                          wsLive={wsConnected}
                           compact
                         />
                       )}
@@ -1300,16 +1359,15 @@ export function App() {
                     loading={loadingWalls}
                     mode={mode}
                     liveVenue={liveVenue}
-                    onChangeLiveVenue={(v) => {
-                      userPickedVenueRef.current = true;
-                      setLiveVenue(v);
-                    }}
                     lighterAvailable={lighterAccount?.available ?? chainBalances?.lighterAvailable ?? 0}
-                    hlAvailable={hlAccount?.withdrawable ?? 0}
+                    hasLighterKey={Boolean(lighterCreds)}
+                    onActivateLighterOneTap={handleActivateLighterOneTap}
                     liveAccountValue={activeVenueFreeUsd}
                     riskUsd={riskUsd}
                     setRiskUsd={setRiskUsd}
-                    busy={busySnap}
+                    targetR={targetR}
+                    setTargetR={setTargetR}
+                    busy={busySnap || busyAction === "lt-onetap"}
                     onSnap={handleSnap}
                     onRefresh={refreshWalls}
                     onSwipeSound={() => playSfx("pop", sfxOn)}
@@ -1401,6 +1459,7 @@ export function App() {
                 onSaveHandle={handleSaveHandle}
                 onOpenConnectModal={() => setConnectModalOpen(true)}
                 onDisconnectWallet={handleDisconnectWallet}
+                onActivateLighterOneTap={handleActivateLighterOneTap}
                 onSaveLighterCreds={(creds) => {
                   if (!walletAddress) return;
                   saveLighterCreds(walletAddress, creds);
@@ -1449,6 +1508,7 @@ export function App() {
                 slPx={activeChartPlan.slPx}
                 tpPx={activeChartPlan.tpPx}
                 side={activeMarket.side}
+                wsLive={wsConnected}
               />
             )}
 
