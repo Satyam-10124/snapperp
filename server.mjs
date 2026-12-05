@@ -326,7 +326,17 @@ async function fetchBinance15mCvd(bnSym) {
   return val;
 }
 
-// ─── PILLAR 5: 15m ATR + 1h RSI Structure Cache (Cached 45s per asset) ───
+function calcEma(closes, period) {
+  if (!Array.isArray(closes) || closes.length === 0) return 0;
+  const k = 2 / (period + 1);
+  let ema = closes[0];
+  for (let i = 1; i < closes.length; i++) {
+    ema = closes[i] * k + ema * (1 - k);
+  }
+  return ema;
+}
+
+// ─── PILLAR 5: 15m ATR + 1h RSI + 15m EMA9/21 Trend Regime Cache (Cached 45s per asset) ───
 const structCache = new Map();
 async function fetchAssetStructure(asset, markPx) {
   const c = structCache.get(asset.symbol);
@@ -336,11 +346,43 @@ async function fetchAssetStructure(asset, markPx) {
     hlPost({ type: "candleSnapshot", req: { coin: asset.hlCoin, interval: "1h", startTime: now - 30 * 3600_000, endTime: now } }),
     hlPost({ type: "candleSnapshot", req: { coin: asset.hlCoin, interval: "15m", startTime: now - 8 * 3600_000, endTime: now } }),
   ]);
-  const rsi1h = calcRsi((Array.isArray(c1h) ? c1h : []).map((x) => Number(x.c)));
-  const rsi15m = calcRsi((Array.isArray(c15m) ? c15m : []).map((x) => Number(x.c)));
-  const atr15 = calcAtr(c15m, markPx, asset.minSlPct);
+  const arr1h = Array.isArray(c1h) ? c1h : [];
+  const arr15 = Array.isArray(c15m) ? c15m : [];
+  const closes1h = arr1h.map((x) => Number(x.c)).filter((n) => n > 0);
+  const closes15 = arr15.map((x) => Number(x.c)).filter((n) => n > 0);
+
+  const rsi1h = calcRsi(closes1h);
+  const rsi15m = calcRsi(closes15);
+  const atr15 = calcAtr(arr15, markPx, asset.minSlPct);
   const atr15Pct = markPx > 0 ? Number(((atr15 / markPx) * 100).toFixed(3)) : asset.minSlPct * 100;
-  const val = { rsi1h, rsi15m, atr15, atr15Pct };
+
+  // 15m EMA9 vs EMA21 Trend & Reversal Tape Detection (Stops catching falling knives!)
+  const ema9 = calcEma(closes15, 9);
+  const ema21 = calcEma(closes15, 21);
+  const emaDiffPct = ema21 > 0 ? ((ema9 - ema21) / ema21) * 100 : 0;
+  const trend15m = emaDiffPct > 0.14 ? "UP" : emaDiffPct < -0.14 ? "DOWN" : "FLAT";
+  const last15 = arr15[arr15.length - 1];
+  const prev15 = arr15[arr15.length - 2];
+  const lastCandleBullish = last15 ? Number(last15.c) > Number(last15.o) : false;
+  const waterfallDown =
+    trend15m === "DOWN" &&
+    Boolean(last15 && prev15 && Number(last15.l) <= Number(prev15.l) && Number(last15.c) <= Number(last15.o));
+
+  // Fallback 24h change directly from 1h candles so 24h% & btcCrash NEVER reset to 0.0%!
+  const ref24 = closes1h.length >= 25 ? closes1h[closes1h.length - 25] : closes1h[0] || 0;
+  const chg24hFromCandles = ref24 > 0 && markPx > 0 ? ((markPx - ref24) / ref24) * 100 : 0;
+
+  const val = {
+    rsi1h,
+    rsi15m,
+    atr15,
+    atr15Pct,
+    trend15m,
+    emaDiffPct: Number(emaDiffPct.toFixed(2)),
+    lastCandleBullish,
+    waterfallDown,
+    chg24hFromCandles: Number(chg24hFromCandles.toFixed(2)),
+  };
   structCache.set(asset.symbol, { at: Date.now(), val });
   return val;
 }
@@ -421,6 +463,7 @@ async function refreshFastMids() {
 let wallsCache = null;
 let wallsCacheAt = 0;
 let wallsInFlight = null;
+const lastHlInfoByCoin = new Map();
 
 async function fetchUnifiedWalls() {
   const age = Date.now() - wallsCacheAt;
@@ -444,7 +487,7 @@ async function computeUnifiedWalls() {
       fetchMacroPillars(),
     ]);
 
-    const hlInfoByCoin = new Map();
+    const hlInfoByCoin = new Map(lastHlInfoByCoin);
     const mids = {};
 
     const ingestMeta = (metaRes, isXyz) => {
@@ -456,7 +499,7 @@ async function computeUnifiedWalls() {
         const mid = Number(c.midPx || c.markPx || 0);
         const prev = Number(c.prevDayPx || mid || 1);
         if (mid > 0) mids[u.name] = mid;
-        hlInfoByCoin.set(u.name, {
+        const entry = {
           // Hyperliquid HIP-3 xyz dex has dexIndex=1 -> exact on-chain assetId = 100000 + 1*10000 + idx
           idx: isXyz ? 110000 + idx : idx,
           onlyIsolated: Boolean(u.onlyIsolated || u.marginMode === "noCross"),
@@ -466,7 +509,9 @@ async function computeUnifiedWalls() {
           chg24hPct: prev > 0 ? ((mid - prev) / prev) * 100 : 0,
           fundingAnnPct: Number(c.funding || 0) * 8760 * 100,
           oiUsdM: (Number(c.openInterest || 0) * mid) / 1e6,
-        });
+        };
+        hlInfoByCoin.set(u.name, entry);
+        lastHlInfoByCoin.set(u.name, entry);
       });
     };
 
@@ -482,7 +527,12 @@ async function computeUnifiedWalls() {
     }
 
     const btcMeta = hlInfoByCoin.get("BTC");
-    const btcCrash = (btcMeta?.chg24hPct ?? 0) <= -2.5;
+    const btcStructCached = structCache.get("BTC")?.val;
+    const btcChg24h =
+      btcMeta && Math.abs(btcMeta.chg24hPct) > 0.01
+        ? btcMeta.chg24hPct
+        : btcStructCached?.chg24hFromCandles ?? 0;
+    const btcCrash = btcChg24h <= -3.0;
 
     const rows = await Promise.all(
       WATCH_ASSETS.map(async (item) => {
@@ -578,32 +628,80 @@ async function computeUnifiedWalls() {
         }
 
         const fundingAnnPct = Number((hlMeta?.fundingAnnPct ?? 0).toFixed(1));
-        const chg24hPct = Number((hlMeta?.chg24hPct ?? 0).toFixed(2));
+        const rawChg = hlMeta?.chg24hPct ?? 0;
+        const chg24hPct = Number(
+          (Math.abs(rawChg) > 0.01 ? rawChg : struct.chg24hFromCandles || 0).toFixed(2)
+        );
         const cvd15mPct = cvd15m ? cvd15m.cvdPct : null;
         const takerBuy5mPct = cvd15m ? Number(((cvd15m.cvdPct + 100) / 2).toFixed(1)) : 50;
 
-        // ─── EXACT 5-PILLAR INSTITUTIONAL COMPOSITE SCORE (-100 to +100) ───
-        // Ported directly from ORACLE-HL scripts/five-pillar-desk.js!
-        let score = 0;
-        score += Math.max(-32, Math.min(32, netBookImb * 1.25));                  // Pillar 3: Multi-venue orderbook walls
-        if (cbImbPct !== null) score += Math.max(-22, Math.min(22, cbImbPct * 0.45)); // Pillar 3: Coinbase US Spot divergence
-        if (cvd15mPct !== null) score += Math.max(-22, Math.min(22, cvd15mPct * 0.65)); // Pillar 4: Real-time 15m Taker CVD
-        if (struct.rsi1h <= 30) score += 14;                                       // Pillar 5: Oversold structure
-        else if (struct.rsi1h >= 68) score -= 14;                                  // Pillar 5: Overbought structure
-        if (fundingAnnPct <= -10) score += 12;                                     // Pillar 5: Negative funding short squeeze
-        else if (fundingAnnPct >= 18 && netBookImb < 0) score -= 12;               // Pillar 5: Crowded longs flush
-        const pillarScore = Number(Math.max(-100, Math.min(100, score)).toFixed(1));
+        // Visible ±0.5% primary venue liquidity for Whale Book-Depth Impact Guard ($5 -> $5M safe!)
+        const depthLo = livePx * 0.995;
+        const depthHi = livePx * 1.005;
+        let bookDepthUsd = 0;
+        if (hlBook?.levels) {
+          for (const sideArr of hlBook.levels) {
+            for (const x of sideArr) {
+              const p = Number(x.px);
+              if (p >= depthLo && p <= depthHi) bookDepthUsd += p * Number(x.sz);
+            }
+          }
+        }
+        if (ltV) bookDepthUsd += (ltV.b + ltV.a) * 0.45;
+        if (bnDepth?.bids && bnDepth?.asks) {
+          for (const [ps, ss] of bnDepth.bids) {
+            const p = Number(ps);
+            if (p >= depthLo && p <= livePx) bookDepthUsd += p * Number(ss);
+          }
+          for (const [ps, ss] of bnDepth.asks) {
+            const p = Number(ps);
+            if (p <= depthHi && p >= livePx) bookDepthUsd += p * Number(ss);
+          }
+        }
+        bookDepthUsd = Math.max(50_000, Math.round(bookDepthUsd));
 
+        // ─── QUANT v5.4 TREND-ALIGNED 5-PILLAR INSTITUTIONAL SCORE (-100 to +100) ───
+        // Fixes falling-knife longs by gating oversold RSI behind active tape/candle turn & EMA9/21 trend!
+        let score = 0;
+        score += Math.max(-28, Math.min(28, netBookImb * 1.15));                    // Pillar 3: Multi-venue orderbook walls
+        if (cbImbPct !== null) score += Math.max(-18, Math.min(18, cbImbPct * 0.38)); // Pillar 3: Coinbase US Spot
+        if (cvd15mPct !== null) score += Math.max(-26, Math.min(26, cvd15mPct * 0.72)); // Pillar 4: Real-time 15m Taker CVD (tape leads!)
+
+        // Pillar 5A: 15m EMA9/21 Trend Regime Alignment (Stops fighting waterfall dumps!)
+        if (struct.trend15m === "UP") score += 16;
+        else if (struct.trend15m === "DOWN") score -= 16;
+
+        // Pillar 5B: Tape-Gated RSI Reversal (Oversold ONLY scores bullish if buyers actually step in!)
+        const buyerTurned = (cvd15mPct !== null && cvd15mPct >= 8) || struct.lastCandleBullish;
+        const sellerTurned = (cvd15mPct !== null && cvd15mPct <= -8) || !struct.lastCandleBullish;
+        if (struct.rsi1h <= 28 && buyerTurned && !struct.waterfallDown) score += 12;
+        else if (struct.rsi1h >= 70 && sellerTurned) score -= 12;
+
+        // Pillar 5C: Funding Squeeze / Crowded Flush
+        if (fundingAnnPct <= -12 && buyerTurned) score += 10;
+        else if (fundingAnnPct >= 18 && netBookImb < 0) score -= 10;
+
+        const pillarScore = Number(Math.max(-100, Math.min(100, score)).toFixed(1));
         const side = pillarScore >= 0 ? "LONG" : "SHORT";
         const absScore = Math.abs(pillarScore);
 
-        // Institutional Anti-Trap Regime Blockers (exact from five-pillar-desk.js)
+        // Hard Institutional Anti-Trap Regime Blockers
         let verdict = "WAIT";
         let blocked = false;
-        if (item.category === "crypto" && side === "LONG" && item.symbol !== "BTC" && btcCrash && absScore < 50) {
+        const effectiveBtcCrash = btcCrash || (item.symbol === "BTC" && chg24hPct <= -3.0);
+        if (side === "LONG" && struct.waterfallDown && !(cvd15mPct !== null && cvd15mPct >= 15)) {
+          verdict = "BLOCK: Falling Knife";
+          blocked = true;
+        } else if (
+          item.category === "crypto" &&
+          side === "LONG" &&
+          item.symbol !== "BTC" &&
+          effectiveBtcCrash &&
+          !(struct.trend15m === "UP" || (absScore >= 52 && buyerTurned))
+        ) {
           verdict = "BLOCK: BTC Crash";
           blocked = true;
-        } else if (side === "SHORT" && fundingAnnPct <= -10) {
+        } else if (side === "SHORT" && fundingAnnPct <= -15) {
           verdict = "BLOCK: Squeeze Risk";
           blocked = true;
         } else if (absScore >= 34) {
@@ -612,7 +710,7 @@ async function computeUnifiedWalls() {
           verdict = `WATCH ${side}`;
         }
 
-        const confidence = Math.min(97, Math.max(45, Math.round(48 + absScore * 0.55 - (blocked ? 18 : 0))));
+        const confidence = Math.min(97, Math.max(45, Math.round(48 + absScore * 0.55 - (blocked ? 20 : 0))));
         const vibeTag = blocked
           ? verdict
           : absScore >= 34
@@ -637,6 +735,8 @@ async function computeUnifiedWalls() {
           chg24hPct,
           fundingAnnPct,
           oiUsdM: Number((hlMeta?.oiUsdM ?? 0).toFixed(1)),
+          bookDepthUsd,
+          trend15m: struct.trend15m,
           bnImbPct,
           hlImbPct,
           ltImbPct,
@@ -666,10 +766,13 @@ async function computeUnifiedWalls() {
     // Rank cleanly: Non-blocked A+ 5-Pillar setups FIRST, then WATCH, then blocked/chop last!
     const markets = rows.filter(Boolean).sort((a, b) => {
       if (a.blocked !== b.blocked) return a.blocked ? 1 : -1;
+      const aPlus = String(a.verdict || "").startsWith("★") ? 1 : 0;
+      const bPlus = String(b.verdict || "").startsWith("★") ? 1 : 0;
+      if (aPlus !== bPlus) return bPlus - aPlus;
       return Math.abs(b.pillarScore) - Math.abs(a.pillarScore);
     });
 
-    wallsCache = { updatedAt: new Date().toISOString(), engine: "5-Pillar Quant v5.0", macro, markets, mids };
+    wallsCache = { updatedAt: new Date().toISOString(), engine: "5-Pillar Quant v5.4", macro, markets, mids };
     wallsCacheAt = Date.now();
     return wallsCache;
   })().finally(() => {
@@ -913,6 +1016,8 @@ asyncio.run(main())
       const lev = Math.min(10, Math.max(2, Math.round(Number(body.leverage || 5))));
       const slPx = Number(body.slPx || 0);
       const tpPx = Number(body.tpPx || 0);
+      const splitEntry = Boolean(body.splitEntry);
+      const splitLimitPx = Number(body.splitLimitPx || 0);
       const mkt = await getLighterMarketMeta(symbol);
       const szScale = 10 ** Number(mkt.supported_size_decimals);
       const pxScale = 10 ** Number(mkt.supported_price_decimals);
@@ -935,6 +1040,8 @@ sl_px = float(os.environ["LT_SL_PX"])
 tp_px = float(os.environ["LT_TP_PX"])
 px_scale = int(os.environ["LT_PX_SCALE"])
 sz_scale = int(os.environ["LT_SZ_SCALE"])
+split_entry = os.environ["LT_SPLIT"] == "1"
+split_lim_px = float(os.environ["LT_SPLIT_PX"])
 
 async def main():
     client = lighter.SignerClient(url=BASE_URL, account_index=acc_idx, api_private_keys={key_idx: priv_key})
@@ -942,13 +1049,28 @@ async def main():
         await client.update_leverage(market_index=mkt_id, margin_mode=client.CROSS_MARGIN_MODE, leverage=lev, api_key_index=key_idx)
         coid = int(time.time() * 1000) % 1_900_000_000
         ideal_px = await client.get_best_price(mkt_id, is_short)
+        mkt_amt = max(1, base_amt // 2) if split_entry and base_amt >= 2 else base_amt
+        lim_amt = base_amt - mkt_amt if split_entry and base_amt >= 2 else 0
+
         _, resp_mkt, err_mkt = await client.create_market_order_limited_slippage(
-            market_index=mkt_id, client_order_index=coid, base_amount=base_amt,
+            market_index=mkt_id, client_order_index=coid, base_amount=mkt_amt,
             max_slippage=0.0045, is_ask=is_short, reduce_only=False, ideal_price=ideal_px, api_key_index=key_idx
         )
         if err_mkt:
             print(json.dumps({"ok": False, "error": f"Lighter entry failed: {err_mkt}"}))
             return
+        limit_tx = ""
+        if lim_amt > 0 and split_lim_px > 0:
+            await asyncio.sleep(0.35)
+            _, resp_lim, err_lim = await client.create_order(
+                market_index=mkt_id, client_order_index=(coid + 17) % 1_900_000_000,
+                base_amount=lim_amt, price=round(split_lim_px * px_scale), is_ask=is_short,
+                order_type=client.ORDER_TYPE_LIMIT, time_in_force=client.ORDER_TIME_IN_FORCE_GOOD_TILL_TIME,
+                reduce_only=False, trigger_price=0, order_expiry=client.DEFAULT_28_DAY_ORDER_EXPIRY,
+                api_key_index=key_idx
+            )
+            if not err_lim:
+                limit_tx = getattr(resp_lim, "tx_hash", "")
         await asyncio.sleep(0.45)
         is_ask_close = 0 if is_short else 1
         orders = [
@@ -980,8 +1102,9 @@ async def main():
         print(json.dumps({
             "ok": True,
             "entryTx": getattr(resp_mkt, "tx_hash", ""),
+            "limitTx": limit_tx,
             "ocoTx": getattr(resp_oco, "tx_hash", "") if not err_oco else "",
-            "filledSz": abs(float(pos["position"])) if pos and abs(float(pos["position"])) > 0 else base_amt / sz_scale,
+            "filledSz": abs(float(pos["position"])) if pos and abs(float(pos["position"])) > 0 else mkt_amt / sz_scale,
             "avgPx": float(pos["avg_entry_price"]) if pos and float(pos["avg_entry_price"]) > 0 else ideal_px / px_scale,
         }))
     finally:
@@ -1004,6 +1127,8 @@ asyncio.run(main())
           LT_TP_PX: String(tpPx),
           LT_PX_SCALE: String(pxScale),
           LT_SZ_SCALE: String(szScale),
+          LT_SPLIT: splitEntry ? "1" : "0",
+          LT_SPLIT_PX: String(splitLimitPx),
         },
       });
       const parsed = JSON.parse(stdout.trim());
@@ -1021,7 +1146,7 @@ asyncio.run(main())
       const baseAmt = Math.round(Math.abs(Number(body.size || 0)) * szScale);
 
       const py = `
-import asyncio, json, os, time
+import asyncio, json, os, time, urllib.request
 import lighter
 BASE_URL = "${LIGHTER_REST}"
 acc_idx = int(os.environ["LT_ACC_IDX"])
@@ -1032,11 +1157,30 @@ base_amt = int(os.environ["LT_BASE_AMT"])
 is_ask_close = os.environ["LT_IS_SHORT"] != "1"
 px_scale = int(os.environ["LT_PX_SCALE"])
 
+async def cancel_market_orders(client):
+    auth, err = client.create_auth_token_with_expiry(api_key_index=key_idx)
+    if err or not auth:
+        return
+    req = urllib.request.Request(
+        f"{BASE_URL}/api/v1/accountActiveOrders?account_index={acc_idx}&market_id={mkt_id}",
+        headers={"Authorization": auth},
+    )
+    data = json.loads(urllib.request.urlopen(req, timeout=8).read().decode())
+    for o in data.get("orders", []):
+        oid = o.get("order_index")
+        if oid is not None:
+            try:
+                await client.cancel_order(market_index=mkt_id, order_index=int(oid), api_key_index=key_idx)
+                await asyncio.sleep(0.12)
+            except Exception:
+                pass
+
 async def main():
     client = lighter.SignerClient(url=BASE_URL, account_index=acc_idx, api_private_keys={key_idx: priv_key})
     try:
+        # Per-market cancellation ONLY — never touches SL/TP orders on other open Lighter positions!
         try:
-            await client.cancel_all_orders(time_in_force=client.CANCEL_ALL_TIF_IMMEDIATE, timestamp_ms=0, api_key_index=key_idx)
+            await cancel_market_orders(client)
         except Exception:
             pass
         await asyncio.sleep(0.35)
@@ -1083,7 +1227,7 @@ asyncio.run(main())
       const pxScale = 10 ** Number(mkt.supported_price_decimals);
 
       const py = `
-import asyncio, json, os
+import asyncio, json, os, urllib.request
 import lighter
 from lighter.signer_client import CreateOrderTxReq
 BASE_URL = "${LIGHTER_REST}"
@@ -1096,10 +1240,29 @@ sl_px = float(os.environ["LT_SL_PX"])
 tp_px = float(os.environ["LT_TP_PX"])
 px_scale = int(os.environ["LT_PX_SCALE"])
 
+async def cancel_market_reduce_orders(client):
+    auth, err = client.create_auth_token_with_expiry(api_key_index=key_idx)
+    if err or not auth:
+        return
+    req = urllib.request.Request(
+        f"{BASE_URL}/api/v1/accountActiveOrders?account_index={acc_idx}&market_id={mkt_id}",
+        headers={"Authorization": auth},
+    )
+    data = json.loads(urllib.request.urlopen(req, timeout=8).read().decode())
+    for o in data.get("orders", []):
+        oid = o.get("order_index")
+        if oid is not None and (o.get("reduce_only") or o.get("type") in ("stop-loss", "take-profit", "stop-loss-limit", "take-profit-limit")):
+            try:
+                await client.cancel_order(market_index=mkt_id, order_index=int(oid), api_key_index=key_idx)
+                await asyncio.sleep(0.12)
+            except Exception:
+                pass
+
 async def main():
     client = lighter.SignerClient(url=BASE_URL, account_index=acc_idx, api_private_keys={key_idx: priv_key})
     try:
-        await client.cancel_all_orders(time_in_force=client.CANCEL_ALL_TIF_IMMEDIATE, timestamp_ms=0, api_key_index=key_idx)
+        # Per-market reduce-only cancellation ONLY — preserves all other Lighter positions & resting dip bids!
+        await cancel_market_reduce_orders(client)
         await asyncio.sleep(0.4)
         is_ask_close = 0 if is_short else 1
         orders = [

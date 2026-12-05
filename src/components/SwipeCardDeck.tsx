@@ -1,9 +1,10 @@
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { AnimatePresence, motion, useMotionValue, useTransform } from "motion/react";
-import { RefreshCw, Sparkles, Info, CandlestickChart, ChevronRight, Zap } from "lucide-react";
+import { RefreshCw, Sparkles, Info, CandlestickChart, ChevronRight, Zap, ShieldAlert } from "lucide-react";
 import {
   buildScalpPlan,
   buildSmartRiskPresets,
+  formatShortUsd,
   type AssetCategory,
   type ComputedScalpPlan,
   type MarketWallSnapshot,
@@ -75,7 +76,13 @@ export default function SwipeCardDeck({
   onSwipeSound: () => void;
 }) {
   const [cardView, setCardView] = useState<"default" | "chart" | "book">("default");
-  const [catFilter, setCatFilter] = useState<"all" | AssetCategory>("all");
+  const [catFilter, setCatFilter] = useState<"aplus" | "all" | AssetCategory>("aplus");
+  const [customRiskDraft, setCustomRiskDraft] = useState<string>("");
+  const [overrideArmedSym, setOverrideArmedSym] = useState<string | null>(null);
+
+  useEffect(() => {
+    setOverrideArmedSym(null);
+  }, [selectedSymbol]);
 
   if (loading && markets.length === 0) {
     return (
@@ -106,8 +113,15 @@ export default function SwipeCardDeck({
     );
   }
 
+  const aPlusMarkets = markets.filter((m) => !m.blocked && (m.verdict || "").startsWith("★"));
   const filteredMarkets =
-    catFilter === "all" ? markets : markets.filter((m) => m.category === catFilter);
+    catFilter === "aplus"
+      ? aPlusMarkets.length
+        ? aPlusMarkets
+        : markets.filter((m) => !m.blocked)
+      : catFilter === "all"
+        ? markets
+        : markets.filter((m) => m.category === catFilter);
   const deckMarkets = filteredMarkets.length ? filteredMarkets : markets;
 
   const foundIdx = deckMarkets.findIndex((m) => m.symbol === selectedSymbol);
@@ -119,18 +133,39 @@ export default function SwipeCardDeck({
     mode === "LIVE" && liveAccountValue && liveAccountValue > 0
       ? Math.max(12, liveAccountValue * Math.min(market.maxLeverage || 10, 8) * 0.85)
       : undefined;
-  const riskChips = buildSmartRiskPresets(liveMarket, maxNotionalCap);
+  const riskChips = buildSmartRiskPresets(
+    liveMarket,
+    maxNotionalCap,
+    mode === "LIVE" ? liveAccountValue : 1000
+  );
   const feeBpsRt = mode === "LIVE" && liveVenue === "hyperliquid" ? 8.64 : 0;
-  // Auto-snap effective risk to nearest reachable chip when account equity caps max risk below current riskUsd
+  // Auto-snap effective risk to max reachable when live balance caps below current riskUsd
+  const maxChipVal = riskChips.length > 0 ? riskChips[riskChips.length - 1].value : 10;
   const effectiveRiskUsd =
-    maxNotionalCap && riskChips.length > 0 && riskUsd > riskChips[riskChips.length - 1].value * 1.05
-      ? riskChips[riskChips.length - 1].value
+    maxNotionalCap && riskUsd > maxChipVal * 1.05 && !customRiskDraft
+      ? maxChipVal
       : riskUsd;
   const plan = buildScalpPlan(liveMarket, effectiveRiskUsd, maxNotionalCap, {
     targetR,
     feeBpsRoundTrip: feeBpsRt,
   });
   const isLong = market.side === "LONG";
+  const isBlockedCard = Boolean(market.blocked);
+  const isOverrideArmed = isBlockedCard && overrideArmedSym === market.symbol;
+
+  const attemptSnap = () => {
+    if (mode === "LIVE" && liveVenue === "lighter" && !hasLighterKey) {
+      void onActivateLighterOneTap();
+      return;
+    }
+    if (isBlockedCard && !isOverrideArmed) {
+      setOverrideArmedSym(market.symbol);
+      onSwipeSound();
+      return;
+    }
+    setOverrideArmedSym(null);
+    void onSnap(plan);
+  };
 
   const skip = () => {
     onSwipeSound();
@@ -145,13 +180,14 @@ export default function SwipeCardDeck({
 
   return (
     <div className="px-4 sm:px-5 lg:px-0">
-      {/* Asset Class Filter Row (All · Crypto · Metals XAU/XAG · Stocks NVDA/TSLA) */}
-      <div className="flex gap-1.5 pt-2 pb-1">
+      {/* Asset Class & ★ A+ Quality Filter Row */}
+      <div className="flex gap-1.5 pt-2 pb-1 overflow-x-auto no-scrollbar">
         {(
           [
+            { id: "aplus", label: `★ A+ (${aPlusMarkets.length})` },
             { id: "all", label: "All 18" },
             { id: "crypto", label: "🔥 Crypto" },
-            { id: "metals", label: "🥇 Gold/Silver" },
+            { id: "metals", label: "🥇 Gold" },
             { id: "stocks", label: "📈 Stocks" },
           ] as const
         ).map((c) => (
@@ -159,11 +195,22 @@ export default function SwipeCardDeck({
             key={c.id}
             onClick={() => {
               setCatFilter(c.id);
-              const first = c.id === "all" ? markets[0] : markets.find((m) => m.category === c.id);
-              if (first) onSelectSymbol(first.symbol);
+              const list =
+                c.id === "aplus"
+                  ? aPlusMarkets.length
+                    ? aPlusMarkets
+                    : markets
+                  : c.id === "all"
+                    ? markets
+                    : markets.filter((m) => m.category === c.id);
+              if (list[0]) onSelectSymbol(list[0].symbol);
             }}
-            className={`px-2.5 py-1 rounded-full text-[11px] font-black border-2 border-ink press ${
-              catFilter === c.id ? "bg-lemon text-ink" : "bg-white text-muted"
+            className={`shrink-0 px-2.5 py-1 rounded-full text-[11px] font-black border-2 border-ink press ${
+              catFilter === c.id
+                ? c.id === "aplus"
+                  ? "bg-long text-ink"
+                  : "bg-lemon text-ink"
+                : "bg-white text-muted"
             }`}
           >
             {c.label}
@@ -206,7 +253,7 @@ export default function SwipeCardDeck({
             key={`${market.symbol}-${safeIdx}`}
             isLong={isLong}
             onSkip={skip}
-            onSnap={() => onSnap(plan)}
+            onSnap={attemptSnap}
           >
             {/* Card Header */}
             <div className="flex items-center justify-between gap-2 min-w-0">
@@ -359,47 +406,86 @@ export default function SwipeCardDeck({
               </>
             )}
 
-            {/* Risk Chips (Dynamically calibrated to real buying power — ZERO duplicate sizing!) */}
+            {/* Risk Chips ($5 -> $5M Equity-Calibrated + Custom $ Risk Input!) */}
             <div>
               <div className="flex items-center justify-between gap-2 text-xs font-extrabold text-muted mb-1.5">
                 <span className="truncate">
                   Risk per snap
-                  {mode === "LIVE" && liveAccountValue ? ` · $${plan.marginUsd.toFixed(2)} margin` : ""}
+                  {mode === "LIVE" && liveAccountValue ? ` · ${formatShortUsd(plan.marginUsd)} margin` : ""}
                 </span>
                 <span className="text-[10.5px] font-mono shrink-0">
-                  {plan.size} {market.symbol} (${plan.notionalUsd.toFixed(0)} · {plan.leverage}×)
+                  {plan.size} {market.symbol} ({formatShortUsd(plan.notionalUsd)} · {plan.leverage}×)
                 </span>
               </div>
-              <div className={`grid gap-2 ${riskChips.length === 3 ? "grid-cols-3" : riskChips.length === 2 ? "grid-cols-2" : "grid-cols-4"}`}>
-                {riskChips.map((chip) => {
-                  const isActive = Math.abs(chip.value - effectiveRiskUsd) < 0.03;
-                  return (
-                    <button
-                      key={`${chip.label}-${chip.value}`}
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setRiskUsd(chip.value);
-                        onSwipeSound();
-                      }}
-                      aria-pressed={isActive}
-                      className={`h-11 rounded-[14px] font-display font-semibold text-[14.5px] leading-tight border-[2.5px] press flex flex-col items-center justify-center ${
-                        isActive
-                          ? "bg-lemon border-ink shadow-[2px_2px_0_#16122b]"
-                          : "bg-white border-[#C9BFEE]"
-                      }`}
-                    >
-                      <span>{chip.label}</span>
-                      {chip.sublabel && (
-                        <span className="text-[9px] font-black text-muted uppercase tracking-wide">
-                          {chip.sublabel}
-                        </span>
-                      )}
-                    </button>
-                  );
-                })}
+              <div className="flex items-center gap-1.5" onPointerDown={(e) => e.stopPropagation()}>
+                <div className={`flex-1 grid gap-1.5 ${riskChips.length === 3 ? "grid-cols-3" : riskChips.length === 2 ? "grid-cols-2" : "grid-cols-4"}`}>
+                  {riskChips.map((chip) => {
+                    const isActive = !customRiskDraft && Math.abs(chip.value - effectiveRiskUsd) < Math.max(0.03, chip.value * 0.03);
+                    return (
+                      <button
+                        key={`${chip.label}-${chip.value}`}
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setCustomRiskDraft("");
+                          setRiskUsd(chip.value);
+                          onSwipeSound();
+                        }}
+                        aria-pressed={isActive}
+                        className={`h-11 rounded-[13px] font-display font-semibold text-[13.5px] leading-tight border-[2.5px] press flex flex-col items-center justify-center ${
+                          isActive
+                            ? "bg-lemon border-ink shadow-[2px_2px_0_#16122b]"
+                            : "bg-white border-[#C9BFEE]"
+                        }`}
+                      >
+                        <span>{chip.label}</span>
+                        {chip.sublabel && (
+                          <span className="text-[8.5px] font-black text-muted uppercase tracking-wide">
+                            {chip.sublabel}
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {/* Custom $ Risk Box (Works seamlessly from $0.25 to $100,000+!) */}
+                <div className="relative w-[72px] shrink-0">
+                  <span className="absolute left-2 top-1/2 -translate-y-1/2 text-[11px] font-black text-muted">$</span>
+                  <input
+                    type="number"
+                    min={0.1}
+                    step="any"
+                    value={customRiskDraft}
+                    onChange={(e) => {
+                      const raw = e.target.value;
+                      setCustomRiskDraft(raw);
+                      const parsed = Number(raw);
+                      if (Number.isFinite(parsed) && parsed > 0) {
+                        setRiskUsd(parsed);
+                      }
+                    }}
+                    placeholder="Custom"
+                    aria-label="Custom risk in USD"
+                    className={`w-full h-11 pl-5 pr-1.5 rounded-[13px] border-[2.5px] font-mono font-bold text-[11.5px] bg-ground ${
+                      customRiskDraft ? "border-ink bg-lemon/30" : "border-[#C9BFEE]"
+                    }`}
+                  />
+                </div>
               </div>
             </div>
+
+            {/* Whale Book-Depth Impact Guard (>10% of ±0.5% book depth -> Auto 50/50 Split Limit+Market!) */}
+            {plan.useSplitExecution && (
+              <div className="bg-lemon/80 rounded-2xl border-2 border-ink px-2.5 py-1.5 text-[10.5px] font-black text-ink flex items-center justify-between gap-2">
+                <span>
+                  🐳 Impact Guard ({plan.bookImpactPct}% of book) · Auto 50/50 Split!
+                </span>
+                <span className="font-mono shrink-0">
+                  50% Lim {fmtPx(plan.splitLimitPx, market.pxDecimals)}
+                </span>
+              </div>
+            )}
 
             {/* Target Style (Scalp 1.8R / Std 2.25R / Runner 3.0R) */}
             <div className="flex items-center justify-between gap-1.5">
@@ -485,6 +571,19 @@ export default function SwipeCardDeck({
         </div>
       )}
 
+      {/* Hard Institutional Shield Banner on BLOCKED Cards (Falling Knife / BTC Crash / Squeeze Risk) */}
+      {isBlockedCard && (
+        <div className="mt-3 bg-short-tint rounded-[18px] border-2 border-ink px-3 py-2 flex items-center gap-2 text-[11px] font-extrabold text-short-ink">
+          <ShieldAlert className="w-4 h-4 shrink-0" />
+          <span>
+            <strong>Ted&apos;s Institutional Shield ({market.verdict}):</strong>{" "}
+            {isOverrideArmed
+              ? "Override armed — tap again to force this counter-regime snap."
+              : "Counter-trend trap detected! Skip to a ★ A+ card or double-tap to override."}
+          </span>
+        </div>
+      )}
+
       {/* Big Tactile Skip + Snap Action Row */}
       <div className="flex gap-2.5 pt-3.5">
         <button
@@ -499,30 +598,32 @@ export default function SwipeCardDeck({
         </button>
 
         <button
-          onClick={() => {
-            if (mode === "LIVE" && liveVenue === "lighter" && !hasLighterKey) {
-              void onActivateLighterOneTap();
-            } else {
-              void onSnap(plan);
-            }
-          }}
+          onClick={attemptSnap}
           disabled={busy}
-          className={`flex-1 h-14 rounded-[20px] sticker press flex items-center justify-center gap-2 font-display font-bold text-[17.5px] text-ink ${
+          className={`flex-1 h-14 rounded-[20px] sticker press flex items-center justify-center gap-2 font-display font-bold text-[16.5px] text-ink ${
             mode === "LIVE" && liveVenue === "lighter" && !hasLighterKey
               ? "bg-lemon"
-              : isLong
-                ? "bg-long"
-                : "bg-short"
+              : isBlockedCard && !isOverrideArmed
+                ? "bg-lemon"
+                : isLong
+                  ? "bg-long"
+                  : "bg-short"
           }`}
         >
-          <Bolt />
+          {isBlockedCard && !isOverrideArmed ? <ShieldAlert className="w-4 h-4" /> : <Bolt />}
           {busy
             ? "Working…"
-            : mode === "PAPER"
-              ? `Practice ${isLong ? "Long" : "Short"}`
-              : liveVenue === "lighter" && !hasLighterKey
-                ? "Activate Lighter 0% (1-Tap)"
-                : `Snap ${isLong ? "Long" : "Short"} · ${liveVenue === "lighter" ? "0% Fee" : "HL"}`}
+            : mode === "LIVE" && liveVenue === "lighter" && !hasLighterKey
+              ? "Activate Lighter 0% (1-Tap)"
+              : isBlockedCard && !isOverrideArmed
+                ? `Shield: ${market.verdict} (Override?)`
+                : isOverrideArmed
+                  ? `Confirm Forced ${isLong ? "Long" : "Short"}`
+                  : mode === "PAPER"
+                    ? `Practice ${isLong ? "Long" : "Short"}`
+                    : plan.useSplitExecution
+                      ? `Split Snap ${isLong ? "Long" : "Short"} · ${liveVenue === "lighter" ? "0%" : "HL"}`
+                      : `Snap ${isLong ? "Long" : "Short"} · ${liveVenue === "lighter" ? "0% Fee" : "HL"}`}
         </button>
       </div>
 

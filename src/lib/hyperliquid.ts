@@ -597,7 +597,11 @@ export async function executeRealHlScalp(
   const slLimitPx = formatHlPrice(isLong ? plan.slPx * 0.992 : plan.slPx * 1.008, pxDec);
   const tpTrigPx = formatHlPrice(plan.tpPx, pxDec);
   const tpLimitPx = formatHlPrice(isLong ? plan.tpPx * 0.995 : plan.tpPx * 1.005, pxDec);
-  const sizeStr = String(plan.size);
+  const factor = 10 ** Math.max(0, plan.market.szDecimals);
+  const halfSz = plan.useSplitExecution ? Math.max(1 / factor, Math.floor((plan.size / 2) * factor) / factor) : plan.size;
+  const remSz = plan.useSplitExecution ? Number((plan.size - halfSz).toFixed(Math.max(0, plan.market.szDecimals))) : 0;
+  const iocSizeStr = String(halfSz);
+  const fullSizeStr = String(plan.size);
 
   const builderParam =
     attachBuilderFee && BUILDER_ADDRESS !== ZERO_ADDR
@@ -610,7 +614,7 @@ export async function executeRealHlScalp(
         a: plan.market.hlAssetIndex,
         b: isLong,
         p: entryLimitPx,
-        s: sizeStr,
+        s: iocSizeStr,
         r: false,
         t: { limit: { tif: "Ioc" } },
       },
@@ -618,7 +622,7 @@ export async function executeRealHlScalp(
         a: plan.market.hlAssetIndex,
         b: !isLong,
         p: slLimitPx,
-        s: sizeStr,
+        s: fullSizeStr,
         r: true,
         t: { trigger: { isMarket: true, triggerPx: slTrigPx, tpsl: "sl" } },
       },
@@ -626,7 +630,7 @@ export async function executeRealHlScalp(
         a: plan.market.hlAssetIndex,
         b: !isLong,
         p: tpLimitPx,
-        s: sizeStr,
+        s: fullSizeStr,
         r: true,
         t: { trigger: { isMarket: true, triggerPx: tpTrigPx, tpsl: "tp" } },
       },
@@ -639,8 +643,31 @@ export async function executeRealHlScalp(
   if (st0?.error) {
     throw new Error(String(st0.error));
   }
+
+  // Whale Book-Depth Impact Guard: rest remaining 50% as passive GTC limit inside the book wall!
+  if (plan.useSplitExecution && remSz > 0 && plan.splitLimitPx > 0) {
+    try {
+      await exch.order({
+        orders: [
+          {
+            a: plan.market.hlAssetIndex,
+            b: isLong,
+            p: formatHlPrice(plan.splitLimitPx, pxDec),
+            s: String(remSz),
+            r: false,
+            t: { limit: { tif: "Gtc" } },
+          },
+        ],
+        grouping: "na",
+        ...(builderParam ? { builder: builderParam } : {}),
+      });
+    } catch {
+      // non-fatal if secondary limit rejected
+    }
+  }
+
   const avgPx = Number(st0?.filled?.avgPx || plan.entryPx);
-  const filledSz = Number(st0?.filled?.totalSz || plan.size);
+  const filledSz = Number(st0?.filled?.totalSz || halfSz);
   return { avgPx, filledSz, statusText: JSON.stringify(st0 || "submitted") };
 }
 

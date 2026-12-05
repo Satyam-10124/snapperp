@@ -24,6 +24,8 @@ export interface MarketWallSnapshot {
   chg24hPct: number;
   fundingAnnPct: number;
   oiUsdM: number;
+  bookDepthUsd?: number;
+  trend15m?: "UP" | "DOWN" | "FLAT";
   bnImbPct: number;
   hlImbPct: number;
   ltImbPct: number;
@@ -67,12 +69,24 @@ export interface ComputedScalpPlan {
   beTriggerPx: number;
   isCappedByBalance: boolean;
   maxRiskUsd: number;
+  bookImpactPct: number;
+  useSplitExecution: boolean;
+  splitLimitPx: number;
 }
 
 export interface RiskPresetChip {
   value: number;
   label: string;
   sublabel?: string;
+}
+
+export function formatShortUsd(v: number): string {
+  if (v >= 1_000_000) return `$${(v / 1_000_000).toFixed(v % 1_000_000 === 0 ? 0 : 1)}M`;
+  if (v >= 10_000) return `$${Math.round(v / 1000)}k`;
+  if (v >= 1_000) return `$${(v / 1000).toFixed(v % 1000 === 0 ? 0 : 1)}k`;
+  if (v >= 10) return `$${Math.round(v)}`;
+  if (v >= 1) return `$${v.toFixed(2).replace(/\.00$/, "")}`;
+  return `$${v.toFixed(2)}`;
 }
 
 export function formatHlPrice(px: number, pxDecimals: number): string {
@@ -89,32 +103,68 @@ export function computeAssetSlPct(market: MarketWallSnapshot): number {
   return Math.max(minSl, Math.min(0.022, atrPct));
 }
 
+function roundNiceUsd(v: number): number {
+  if (v >= 10_000) return Math.round(v / 500) * 500;
+  if (v >= 1_000) return Math.round(v / 100) * 100;
+  if (v >= 100) return Math.round(v / 10) * 10;
+  if (v >= 20) return Math.round(v / 5) * 5;
+  if (v >= 5) return Math.round(v);
+  return Number(v.toFixed(2));
+}
+
 /**
- * Generates 4 genuinely distinct, reachable risk chips tailored to the user's real buying power
- * so two buttons NEVER silently clamp to the exact same position size or R:R!
+ * Generates 4 genuinely distinct, reachable risk chips calibrated across ALL account tiers:
+ * - $5–$50 micro wallets -> MIN / 40% / 70% / MAX reachable risk
+ * - $50–$1k accounts -> $1 / $2 / $5 / $10
+ * - $1k–$50k pro accounts -> 0.5% / 1% / 2% / 3% of live equity
+ * - $50k–$5M+ whale accounts -> 0.25% / 0.5% / 1% / 2% of live equity
  */
 export function buildSmartRiskPresets(
   market: MarketWallSnapshot,
-  maxNotionalCap?: number
+  maxNotionalCap?: number,
+  accountEquityUsd?: number
 ): RiskPresetChip[] {
   const slPct = computeAssetSlPct(market);
-  const cap = maxNotionalCap && maxNotionalCap >= 11 ? Math.min(2500, maxNotionalCap) : 2500;
+  const cap = maxNotionalCap && maxNotionalCap >= 11 ? Math.min(10_000_000, maxNotionalCap) : 25_000;
   const minRisk = Math.max(0.15, Number((12 * slPct).toFixed(2)));
   const maxRisk = Math.max(minRisk, Number((cap * slPct).toFixed(2)));
 
-  // Large or Practice account: clean standard chips
+  // Tier 4: $50k – $5M+ Whale Equity -> 0.25% / 0.5% / 1% / 2% of equity
+  if (accountEquityUsd && accountEquityUsd >= 50_000) {
+    const pcts = [
+      { p: 0.0025, s: "0.25%" },
+      { p: 0.005, s: "0.5%" },
+      { p: 0.01, s: "1%" },
+      { p: 0.02, s: "2%" },
+    ];
+    return pcts.map(({ p, s }) => {
+      const val = Math.min(maxRisk, Math.max(minRisk, roundNiceUsd(accountEquityUsd * p)));
+      return { value: val, label: formatShortUsd(val), sublabel: s };
+    });
+  }
+
+  // Tier 3: $1k – $50k Pro Equity -> 0.5% / 1% / 2% / 3% of equity
+  if (accountEquityUsd && accountEquityUsd >= 1_000) {
+    const pcts = [
+      { p: 0.005, s: "0.5%" },
+      { p: 0.01, s: "1%" },
+      { p: 0.02, s: "2%" },
+      { p: 0.03, s: "3%" },
+    ];
+    return pcts.map(({ p, s }) => {
+      const val = Math.min(maxRisk, Math.max(minRisk, roundNiceUsd(accountEquityUsd * p)));
+      return { value: val, label: formatShortUsd(val), sublabel: s };
+    });
+  }
+
+  // Tier 2: $50 – $1k (or Practice $1k) -> clean $1 / $2 / $5 / $10 chips
   if (maxRisk >= 10) {
     return [1, 2, 5, 10].map((v) => ({ value: v, label: `$${v}` }));
   }
 
-  // Tight buying power (e.g. $4 Lighter or $6.87 HL account): 4 real distinct steps up to MAX
+  // Tier 1: $5 – $50 Micro Live Accounts -> 4 distinct reachable steps up to MAX
   const span = Math.max(0.05, maxRisk - minRisk);
-  const rawSteps = [
-    minRisk,
-    minRisk + span * 0.35,
-    minRisk + span * 0.7,
-    maxRisk,
-  ];
+  const rawSteps = [minRisk, minRisk + span * 0.35, minRisk + span * 0.7, maxRisk];
   const pctLabels = ["MIN", "40%", "70%", "MAX"];
   const seen = new Set<number>();
   const chips: RiskPresetChip[] = [];
@@ -125,7 +175,7 @@ export function buildSmartRiskPresets(
     seen.add(val);
     chips.push({
       value: val,
-      label: val >= 1 ? `$${val.toFixed(2).replace(/\.00$/, "")}` : `$${val.toFixed(2)}`,
+      label: formatShortUsd(val),
       sublabel: pctLabels[i],
     });
   }
@@ -133,9 +183,8 @@ export function buildSmartRiskPresets(
 }
 
 /**
- * Scientific 5-Pillar ATR-Structural Scalp Plan:
- * Uses realized 15-minute ATR (1.15× ATR15 floored by asset-class minSlPct) so volatile crypto,
- * Gold (XAU), and US stocks (NVDA/TSLA) each get mathematically calibrated stops, target R, and real fee-adjusted Net R:R!
+ * Scientific 5-Pillar ATR-Structural Scalp Plan ($5 -> $5M safe!):
+ * Scales cleanly without artificial $2.5k caps & activates Book-Depth Impact Guard (>10% of ±0.5% depth -> 50/50 Split)!
  */
 export function buildScalpPlan(
   market: MarketWallSnapshot,
@@ -148,8 +197,9 @@ export function buildScalpPlan(
   const feeBpsRoundTrip = Math.max(0, options?.feeBpsRoundTrip ?? 0);
   const tpPct = slPct * targetR;
 
-  const rawNotional = riskUsd / slPct;
-  const cap = maxNotionalCap && maxNotionalCap >= 11 ? Math.min(2500, maxNotionalCap) : 2500;
+  const safeRisk = Math.max(0.1, Number.isFinite(riskUsd) ? riskUsd : 1);
+  const rawNotional = safeRisk / slPct;
+  const cap = maxNotionalCap && maxNotionalCap >= 11 ? Math.min(10_000_000, maxNotionalCap) : 25_000;
   const isCappedByBalance = Boolean(maxNotionalCap && rawNotional > cap * 1.03);
   const clampedNotional = Math.max(12, Math.min(cap, rawNotional));
   const rawSize = clampedNotional / market.livePx;
@@ -161,8 +211,12 @@ export function buildScalpPlan(
   const slPx = Number(formatHlPrice(isLong ? entryPx * (1 - slPct) : entryPx * (1 + slPct), market.pxDecimals));
   const tpPx = Number(formatHlPrice(isLong ? entryPx * (1 + tpPct) : entryPx * (1 - tpPct), market.pxDecimals));
   const beTriggerPx = Number(
-    formatHlPrice(isLong ? entryPx * (1 + slPct * 0.9) : entryPx * (1 - slPct * 0.9), market.pxDecimals)
+    formatHlPrice(isLong ? entryPx * (1 + slPct * 0.95) : entryPx * (1 - slPct * 0.95), market.pxDecimals)
   );
+  const splitLimitPx = Number(
+    formatHlPrice(isLong ? entryPx * (1 - slPct * 0.45) : entryPx * (1 + slPct * 0.45), market.pxDecimals)
+  );
+
   const actualRisk = Number((Math.abs(entryPx - slPx) * size).toFixed(2));
   const actualReward = Number((Math.abs(tpPx - entryPx) * size).toFixed(2));
   const estFeeUsd = Number(((notionalUsd * feeBpsRoundTrip) / 10000).toFixed(3));
@@ -173,6 +227,11 @@ export function buildScalpPlan(
   const leverage = Math.min(10, Math.max(3, market.maxLeverage || 10));
   const marginUsd = Number((notionalUsd / leverage).toFixed(2));
   const maxRiskUsd = Number((cap * slPct).toFixed(2));
+
+  // Whale Book-Depth Impact Guard: if notional > 10% of ±0.5% visible book depth -> auto 50/50 Split Limit+Market!
+  const depthUsd = Math.max(50_000, market.bookDepthUsd || 250_000);
+  const bookImpactPct = Number(((notionalUsd / depthUsd) * 100).toFixed(1));
+  const useSplitExecution = bookImpactPct > 10;
 
   return {
     market,
@@ -193,6 +252,9 @@ export function buildScalpPlan(
     beTriggerPx,
     isCappedByBalance,
     maxRiskUsd,
+    bookImpactPct,
+    useSplitExecution,
+    splitLimitPx,
   };
 }
 

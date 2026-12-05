@@ -112,6 +112,15 @@ export function App() {
   const [riskUsd, setRiskUsd] = useState<number>(2);
   const [targetR, setTargetR] = useState<number>(2.25);
   const [wsConnected, setWsConnected] = useState<boolean>(false);
+  const [autoBeEnabled, setAutoBeEnabled] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem("snapperp_auto_be_v1");
+      return saved === null ? true : saved === "1";
+    } catch {
+      return true;
+    }
+  });
+  const autoBeFiredRef = useRef<Set<string>>(new Set());
   const [sfxOn, setSfxOn] = useState<boolean>(true);
   const [selectedSymbol, setSelectedSymbol] = useState<string>("HYPE");
   const [selectedReceiptId, setSelectedReceiptId] = useState<string | null>(null);
@@ -1134,6 +1143,87 @@ export function App() {
     return buildScalpPlan(activeMarket, riskUsd, maxCap, { targetR, feeBpsRoundTrip: feeBpsRt });
   }, [activeMarket, riskUsd, targetR, mode, liveVenue, activeVenueFreeUsd]);
 
+  // Opt-In Sub-100ms Auto-Guard BE+ Ratchet for LIVE Hyperliquid & Lighter Positions!
+  useEffect(() => {
+    if (!autoBeEnabled || mode !== "LIVE" || !walletAddress) return;
+
+    // 1) Guard Live Hyperliquid Positions (requires 1-Tap agent armed!)
+    if (hlAccount?.oneTapEnabled && walletClient && hlAccount.positions.length > 0) {
+      for (const pos of hlAccount.positions) {
+        const key = `hl-${pos.coin}-${pos.entryPx.toPrecision(5)}`;
+        if (autoBeFiredRef.current.has(key)) continue;
+        const mid = mids[pos.coin] || pos.markPx;
+        if (!mid || !pos.entryPx) continue;
+        const match = openSnaps.find((s) => s.mode === "LIVE" && s.symbol === pos.coin);
+        const isLong = pos.side === "LONG";
+        const triggerPx = match?.beTriggerPx
+          ? match.beTriggerPx
+          : isLong
+            ? pos.entryPx * 1.009
+            : pos.entryPx * 0.991;
+        const hit = isLong ? mid >= triggerPx : mid <= triggerPx;
+        if (hit && !match?.beLocked) {
+          autoBeFiredRef.current.add(key);
+          const pxDec = pxDecimalsMap[pos.coin] ?? 2;
+          ratchetRealStopToBreakeven(walletClient, walletAddress, pos, pxDec)
+            .then(() => {
+              playSfx("win", sfxOn);
+              toast.success(`🛡️ Auto-Guard locked BE+ on HL ${pos.coin}! Trade is now risk-free!`);
+              void refreshAccountAndChains(walletAddress);
+            })
+            .catch(() => {
+              autoBeFiredRef.current.delete(key);
+            });
+        }
+      }
+    }
+
+    // 2) Guard Live Lighter 0%-Fee Positions (requires Lighter browser key armed!)
+    if (lighterCreds && lighterAccount?.positions.length) {
+      for (const pos of lighterAccount.positions) {
+        if (pos.size <= 0) continue;
+        const key = `lt-${pos.symbol}-${pos.avgEntry.toPrecision(5)}`;
+        if (autoBeFiredRef.current.has(key)) continue;
+        const mid = mids[pos.symbol] || 0;
+        if (!mid || !pos.avgEntry) continue;
+        const match = openSnaps.find((s) => s.mode === "LIVE" && s.symbol === pos.symbol);
+        const isLong = pos.side === "LONG";
+        const triggerPx = match?.beTriggerPx
+          ? match.beTriggerPx
+          : isLong
+            ? pos.avgEntry * 1.009
+            : pos.avgEntry * 0.991;
+        const hit = isLong ? mid >= triggerPx : mid <= triggerPx;
+        if (hit && !match?.beLocked) {
+          autoBeFiredRef.current.add(key);
+          const tpPx = match?.tpPx || (isLong ? pos.avgEntry * 1.022 : pos.avgEntry * 0.978);
+          ratchetRealLighterBe(lighterCreds, pos, tpPx)
+            .then(({ newSlPx }) => {
+              playSfx("win", sfxOn);
+              toast.success(`🛡️ Auto-Guard locked Lighter BE+ ($${newSlPx}) on ${pos.symbol}!`);
+              void refreshAccountAndChains(walletAddress);
+            })
+            .catch(() => {
+              autoBeFiredRef.current.delete(key);
+            });
+        }
+      }
+    }
+  }, [
+    autoBeEnabled,
+    mode,
+    walletAddress,
+    walletClient,
+    hlAccount,
+    lighterAccount,
+    lighterCreds,
+    mids,
+    openSnaps,
+    pxDecimalsMap,
+    sfxOn,
+    refreshAccountAndChains,
+  ]);
+
   const headerMood: TeddyMood =
     liveCount > 0
       ? "guard"
@@ -1417,6 +1507,23 @@ export function App() {
                 mids={mids}
                 pxDecimalsMap={pxDecimalsMap}
                 busyAction={busyAction}
+                autoBeEnabled={autoBeEnabled}
+                onToggleAutoBe={() => {
+                  setAutoBeEnabled((prev) => {
+                    const next = !prev;
+                    try {
+                      localStorage.setItem("snapperp_auto_be_v1", next ? "1" : "0");
+                    } catch {
+                      // ignore
+                    }
+                    toast(
+                      next
+                        ? "🛡️ Auto-Guard BE+ ON — locks Breakeven+ automatically at +0.95R!"
+                        : "Auto-Guard BE+ paused — manual Lock BE+ still available."
+                    );
+                    return next;
+                  });
+                }}
                 onLockPaperBe={handleLockPaperBe}
                 onClosePaper={handleClosePaper}
                 onLockRealBe={handleLockRealBe}

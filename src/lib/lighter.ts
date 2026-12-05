@@ -112,6 +112,8 @@ export async function executeRealLighterScalp(
       leverage: plan.leverage,
       slPx: plan.slPx,
       tpPx: plan.tpPx,
+      splitEntry: plan.useSplitExecution,
+      splitLimitPx: plan.splitLimitPx,
     }),
   });
   const json = await res.json();

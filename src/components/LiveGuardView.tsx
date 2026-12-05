@@ -50,6 +50,8 @@ export default function LiveGuardView({
   mids,
   pxDecimalsMap,
   busyAction,
+  autoBeEnabled,
+  onToggleAutoBe,
   onLockPaperBe,
   onClosePaper,
   onLockRealBe,
@@ -66,6 +68,8 @@ export default function LiveGuardView({
   mids: Record<string, number>;
   pxDecimalsMap: Record<string, number>;
   busyAction: string | null;
+  autoBeEnabled: boolean;
+  onToggleAutoBe: () => void;
   onLockPaperBe: (id: string) => void;
   onClosePaper: (id: string, exitPx: number) => void;
   onLockRealBe: (pos: LiveHlPosition) => Promise<void>;
@@ -106,15 +110,29 @@ export default function LiveGuardView({
 
   return (
     <div className="px-4 sm:px-5 lg:px-0 flex flex-col gap-3.5 pb-28 lg:pb-8">
-      <div className="flex items-center justify-between pt-1">
+      <div className="flex items-center justify-between gap-2 pt-1 flex-wrap">
         <div className="font-display font-bold text-xl flex items-center gap-1.5">
           <ShieldCheck className="w-5 h-5 text-long-ink" />
           Ted is guarding
         </div>
-        <span className="chip bg-long-tint text-long-ink">
-          <span className="w-2 h-2 rounded-full bg-long border border-ink animate-pulse" />
-          {showingPaper ? "Practice · Live Px" : "Hyperliquid L1"}
-        </span>
+        <div className="flex items-center gap-1.5">
+          {!showingPaper && (
+            <button
+              type="button"
+              onClick={onToggleAutoBe}
+              title="Automatically fires exchange Lock BE+ the millisecond 100ms WS hits +0.95R"
+              className={`px-2.5 py-1 rounded-full text-[11px] font-black border-2 border-ink press ${
+                autoBeEnabled ? "bg-long text-ink" : "bg-white text-muted"
+              }`}
+            >
+              🛡️ Auto-BE+ {autoBeEnabled ? "ON" : "OFF"}
+            </button>
+          )}
+          <span className="chip bg-long-tint text-long-ink">
+            <span className="w-2 h-2 rounded-full bg-long border border-ink animate-pulse" />
+            {showingPaper ? "Practice · Live Px" : "100ms WS"}
+          </span>
+        </div>
       </div>
 
       {/* PRACTICE POSITIONS */}
