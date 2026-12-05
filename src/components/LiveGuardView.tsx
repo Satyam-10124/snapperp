@@ -120,12 +120,12 @@ export default function LiveGuardView({
             <button
               type="button"
               onClick={onToggleAutoBe}
-              title="Automatically fires exchange Lock BE+ the millisecond 100ms WS hits +0.95R"
+              title="Automatically moves exchange stop to Breakeven+ when price reaches +0.95R"
               className={`px-2.5 py-1 rounded-full text-[11px] font-black border-2 border-ink press ${
                 autoBeEnabled ? "bg-long text-ink" : "bg-white text-muted"
               }`}
             >
-              🛡️ Auto-BE+ {autoBeEnabled ? "ON" : "OFF"}
+              Auto-BE+ {autoBeEnabled ? "ON" : "OFF"}
             </button>
           )}
           <span className="chip bg-long-tint text-long-ink">
@@ -172,7 +172,7 @@ export default function LiveGuardView({
                 <div className="grid grid-cols-3 gap-2">
                   <Stat label="Filled" value={fmtPx(pos.entryPx, pxDec)} />
                   <Stat
-                    label={pos.beLocked ? "BE+ Stop 🔒" : `Stop · -$${riskUsd.toFixed(2)}`}
+                    label={pos.beLocked ? "BE+ Stop (Locked)" : `Stop · -$${riskUsd.toFixed(2)}`}
                     value={fmtPx(pos.slPx, pxDec)}
                     tone={pos.beLocked ? "target" : "stop"}
                   />
@@ -281,7 +281,7 @@ export default function LiveGuardView({
                   <div>
                     <div className="flex items-center gap-1.5 text-xs font-extrabold text-muted">
                       <span className="px-1.5 py-0.5 rounded-full bg-lemon text-ink border border-ink text-[10px]">
-                        ⚡ LIGHTER 0% FEE
+                        LIGHTER 0% FEE
                       </span>
                       <span>
                         {pos.symbol} · {pos.side} {pos.size}
@@ -295,7 +295,7 @@ export default function LiveGuardView({
                       {fmtPnl(upnl)}
                     </div>
                     <div className="text-[10.5px] font-extrabold text-muted">
-                      ⚡ $0.00 fee · Est. market close (w/ ~2bps spread):{" "}
+                      $0.00 fee · Est. market close (w/ ~2bps spread):{" "}
                       <span className={execCloseEst >= 0 ? "text-long-ink" : "text-short-ink"}>
                         {fmtPnl(execCloseEst)}
                       </span>

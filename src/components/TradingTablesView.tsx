@@ -76,7 +76,7 @@ export default function TradingTablesView({
       s.status === "CLOSED"
         ? `${s.pnlUsd >= 0 ? "+" : "-"}$${Math.abs(s.pnlUsd).toFixed(2)} (${s.rMultiple >= 0 ? "+" : ""}${s.rMultiple.toFixed(2)}R)`
         : `LIVE @ ${fmtPx(s.entryPx)}`;
-    const text = `Just snapped ${s.side} ${s.symbol}-PERP · ${pnlPart} on SnapPerp 🧸⚡`;
+    const text = `Executed ${s.side} ${s.symbol}-PERP · ${pnlPart} on SnapPerp`;
     const link = `${APP_ORIGIN}/?snap=${encodeURIComponent(s.id)}&ref=${encodeURIComponent(userRefCode)}`;
     window.open(
       `https://x.com/intent/post?text=${encodeURIComponent(text)}&url=${encodeURIComponent(link)}`,
@@ -188,7 +188,7 @@ export default function TradingTablesView({
                   const selected = m.symbol === selectedSymbol;
                   const isLong = m.side === "LONG";
                   const sc = m.pillarScore ?? m.compositeWallPct;
-                  const isAPlus = (m.verdict || "").startsWith("★");
+                  const isAPlus = Boolean(m.isAPlus || (m.verdict || "").startsWith("A+") || (m.verdict || "").startsWith("★"));
                   return (
                     <tr
                       key={m.symbol}
@@ -258,7 +258,7 @@ export default function TradingTablesView({
                             selected ? "bg-lemon" : "bg-white"
                           }`}
                         >
-                          {selected ? "Active" : "Load ⚡"}
+                          {selected ? "Active" : "Load"}
                         </button>
                       </td>
                     </tr>
@@ -416,7 +416,7 @@ export default function TradingTablesView({
           {hlLifetime && (
             <div className="bg-white rounded-[22px] sticker p-3 flex flex-col gap-2">
               <div className="flex items-center justify-between gap-2 flex-wrap">
-                <span className="font-display font-bold text-sm">⚡ Lifetime On-Chain Hyperliquid PnL</span>
+                <span className="font-display font-bold text-sm">Lifetime On-Chain Hyperliquid PnL</span>
                 <span className="text-[10.5px] font-extrabold px-2 py-0.5 rounded-full bg-aqua border border-ink">
                   {hlLifetime.winRatePct}% WR · {hlLifetime.closedTradesCount} trades · $
                   {Math.round(hlLifetime.lifetimeVolumeUsd).toLocaleString()} vol
@@ -460,8 +460,8 @@ export default function TradingTablesView({
               </div>
               {hlLifetime.lifetimeFees > 0.05 && (
                 <div className="text-[10.5px] font-extrabold text-long-ink bg-long-tint/40 rounded-xl px-2.5 py-1.5 border border-ink/15">
-                  💡 Tip: You paid <strong>${hlLifetime.lifetimeFees.toFixed(2)}</strong> in Hyperliquid taker fees. On{" "}
-                  <strong>Lighter L2 (0.00% fee)</strong>, you keep 100% of your Gross Profit!
+                  Note: You paid <strong>${hlLifetime.lifetimeFees.toFixed(2)}</strong> in Hyperliquid taker fees. On{" "}
+                  <strong>Lighter L2 (0.00% fee)</strong>, you keep 100% of gross profit.
                 </div>
               )}
             </div>
@@ -508,7 +508,7 @@ export default function TradingTablesView({
                   <tbody>
                     {(hlLifetime?.completedTrades || []).map((t) => {
                       const green = t.grossPnl >= 0;
-                      const shareTxt = `${t.coin} ${t.side} scalp on SnapPerp · ${fmtPnl(t.grossPnl)} (${t.size} ${t.coin} @ $${t.exitPx}) 🧸⚡`;
+                      const shareTxt = `${t.coin} ${t.side} scalp on SnapPerp · ${fmtPnl(t.grossPnl)} (${t.size} ${t.coin} @ $${t.exitPx})`;
                       const shareLink = `${APP_ORIGIN}/?ref=${encodeURIComponent(userRefCode)}`;
                       return (
                         <tr key={t.id} className="border-b border-ink/10 hover:bg-ground/50">
@@ -632,7 +632,7 @@ export default function TradingTablesView({
 
           <div className="bg-white rounded-[22px] sticker overflow-hidden">
             <div className="px-3.5 py-2 bg-lemon border-b-2 border-ink font-display font-bold text-sm flex items-center justify-between">
-              <span>🏆 Top SnapPerp Scalpers</span>
+              <span>Top SnapPerp Traders</span>
               <span className="text-[11px] font-extrabold">Live DB Rankings</span>
             </div>
             <div className="overflow-x-auto">
@@ -657,7 +657,7 @@ export default function TradingTablesView({
                     (leaderboard?.traders || []).map((t) => (
                       <tr key={t.id} className="border-b border-ink/10 hover:bg-ground/60">
                         <td className="py-2 px-3 font-display font-bold">
-                          {t.rank === 1 ? "🥇" : t.rank === 2 ? "🥈" : t.rank === 3 ? "🥉" : `#${t.rank}`}
+                          #{t.rank}
                         </td>
                         <td className="py-2 px-2">
                           <div className="font-extrabold">{t.handle}</div>
@@ -690,7 +690,7 @@ export default function TradingTablesView({
           {/* Live Global Snap Feed */}
           {recentGlobalSnaps.length > 0 && (
             <div className="bg-white rounded-[22px] sticker p-3">
-              <div className="font-display font-bold text-sm mb-2">⚡ Live Community Snap Tape</div>
+              <div className="font-display font-bold text-sm mb-2">Live Community Tape</div>
               <div className="flex flex-col gap-1.5 max-h-[200px] overflow-y-auto">
                 {recentGlobalSnaps.slice(0, 12).map((s) => (
                   <div

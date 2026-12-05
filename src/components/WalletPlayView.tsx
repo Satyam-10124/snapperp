@@ -16,6 +16,8 @@ import {
   ArrowRightLeft,
   KeyRound,
   Trash2,
+  Lock,
+  Gift,
 } from "lucide-react";
 import { getLevelInfo } from "../lib/paper-engine";
 import type { DbSnapRecord, DbUserProfile } from "../lib/api";
@@ -35,6 +37,8 @@ const UNLOCK_WINS = 3;
 export default function WalletPlayView({
   mode,
   setMode,
+  isSponsored = false,
+  sponsoredLabel,
   user,
   openPaperSnaps,
   mids,
@@ -61,9 +65,12 @@ export default function WalletPlayView({
   onRefreshBalances,
   onResetPaper,
   onGoCards,
+  onOpenAccess,
 }: {
   mode: "PAPER" | "LIVE";
   setMode: (m: "PAPER" | "LIVE") => void;
+  isSponsored?: boolean;
+  sponsoredLabel?: string;
   user: DbUserProfile | null;
   openPaperSnaps: DbSnapRecord[];
   mids: Record<string, number>;
@@ -90,6 +97,7 @@ export default function WalletPlayView({
   onRefreshBalances: () => Promise<void>;
   onResetPaper: () => void;
   onGoCards: () => void;
+  onOpenAccess?: (sec: "king" | "bonus") => void;
 }) {
   const [fundTab, setFundTab] = useState<"deposit" | "withdraw">("deposit");
   const [destVenue, setDestVenue] = useState<"lighter" | "hyperliquid">("lighter");
@@ -238,7 +246,7 @@ export default function WalletPlayView({
             )}
 
             <div className="text-[11.5px] font-extrabold text-muted">
-              {mode === "LIVE" ? "REAL MONEY DESK" : `Lv.${level.level} ${level.tier}`} · {xp.toLocaleString()} XP · Best {bestStreak}🔥
+              {mode === "LIVE" ? (isSponsored ? "SPONSORED TEAM DESK" : "REAL MONEY DESK") : `Lv.${level.level} ${level.tier}`} · {xp.toLocaleString()} XP · Best Streak {bestStreak}
             </div>
             <div className="h-2.5 mt-1.5 rounded-full bg-ground border border-ink overflow-hidden">
               <div
@@ -286,7 +294,7 @@ export default function WalletPlayView({
           {/* Real-Math Paper Desk Account Summary */}
           <div className="w-full bg-white rounded-[24px] sticker p-4 flex flex-col gap-2.5">
             <div className="flex items-center justify-between">
-              <div className="font-display font-bold text-[17px]">📊 Real-Time Paper Desk</div>
+              <div className="font-display font-bold text-[17px]">Real-Time Paper Desk</div>
               <span className="text-[10.5px] font-black px-2 py-0.5 rounded-full bg-aqua border border-ink">
                 LIVE EXCHANGE PX
               </span>
@@ -325,7 +333,7 @@ export default function WalletPlayView({
 
           <div className="w-full bg-white rounded-[24px] sticker px-4 py-4">
             <div className="flex justify-between items-center mb-2">
-              <div className="font-display font-bold text-[17px]">🎮 Practice 3-Win Challenge</div>
+              <div className="font-display font-bold text-[17px]">Practice 3-Win Challenge</div>
               <div className="text-xs font-extrabold text-muted">
                 {Math.min(modeWins.length, UNLOCK_WINS)} / {UNLOCK_WINS} wins
               </div>
@@ -381,9 +389,28 @@ export default function WalletPlayView({
               onClick={() => setMode("LIVE")}
               className="h-12 rounded-[16px] bg-long text-ink border-2 border-black font-display font-bold text-base press"
             >
-              ⚡ Switch to Real Money Desk →
+              Switch to Real Money Desk →
             </button>
           </div>
+          {onOpenAccess && (
+            <div className="w-full bg-white rounded-[24px] sticker p-3.5 flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <div className="font-display font-bold text-sm flex items-center gap-1.5">
+                  <Gift className="w-4 h-4 text-long-ink" /> Team Access &amp; $5 Bonus Codes
+                </div>
+                <div className="text-[11px] font-bold text-muted">
+                  Redeem a /king team code or claim a /bonus onboarding reward.
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => onOpenAccess("bonus")}
+                className="shrink-0 h-9 px-3 rounded-[12px] bg-lemon border-2 border-ink font-display font-bold text-xs press"
+              >
+                Open
+              </button>
+            </div>
+          )}
         </>
       )}
 
@@ -439,7 +466,7 @@ export default function WalletPlayView({
                   {/* LIGHTER L2 0% FEE CARD */}
                   <div className="bg-long-tint/75 rounded-2xl p-2.5 border-2 border-ink">
                     <div className="flex items-center justify-between gap-1">
-                      <span className="text-[10.5px] font-black text-long-ink">⚡ Lighter L2</span>
+                      <span className="text-[10.5px] font-black text-long-ink">Lighter L2</span>
                       <span className="text-[9px] font-black px-1.5 py-0.5 rounded-full bg-lemon border border-ink">
                         0% FEE
                       </span>
@@ -458,7 +485,7 @@ export default function WalletPlayView({
                   <div className="bg-ground rounded-2xl p-2.5 border-2 border-ink/20">
                     <div className="flex items-center justify-between gap-1">
                       <span className="text-[10.5px] font-extrabold text-muted">
-                        💧 HL {hlAccount?.isUnified ? "Unified" : "Perps"}
+                        HL {hlAccount?.isUnified ? "Unified" : "Perps"}
                       </span>
                       {hlAccount?.isUnified && (
                         <span className="text-[9px] font-black px-1.5 py-0.5 rounded-full bg-aqua border border-ink">
@@ -516,7 +543,7 @@ export default function WalletPlayView({
                           disabled={busyAction === "lt-onetap"}
                           className="text-[11px] font-black px-2.5 py-1 rounded-full bg-lemon border border-ink press"
                         >
-                          {busyAction === "lt-onetap" ? "Signing…" : "⚡ 1-Tap Enable"}
+                          {busyAction === "lt-onetap" ? "Signing…" : "1-Tap Enable"}
                         </button>
                         <button
                           onClick={() => setShowLighterKeyForm((v) => !v)}
@@ -530,9 +557,9 @@ export default function WalletPlayView({
 
                   {!lighterCreds && !showLighterKeyForm && (
                     <div className="text-[11px] font-bold text-ink/80 leading-snug">
-                      Zero copy-paste! Tap <strong>⚡ 1-Tap Enable</strong> to sign one official Lighter{" "}
+                      No copy-paste needed. Tap <strong>1-Tap Enable</strong> to sign one official Lighter{" "}
                       <code className="font-mono text-[10px]">ChangePubKey</code> message — creates a browser-only
-                      trading key (index 42, <strong>cannot withdraw</strong>) for <strong>0.00% fee</strong> scalps!
+                      trading key (index 42, <strong>cannot withdraw</strong>) for <strong>0.00% fee</strong> trading.
                     </div>
                   )}
 
@@ -639,75 +666,96 @@ export default function WalletPlayView({
             )}
           </div>
 
-          {/* Real Non-Custodial Deposit & Withdraw Drawer */}
-          <div className="w-full bg-white rounded-[24px] sticker p-4 flex flex-col gap-3">
-            <div className="flex items-center justify-between">
-              <div className="font-display font-bold text-[17px]">Deposit &amp; Withdraw</div>
-              <div className="flex gap-1 bg-ground p-1 rounded-full border-2 border-ink">
-                <button
-                  onClick={() => setFundTab("deposit")}
-                  className={`px-3 py-1 rounded-full text-xs font-extrabold ${
-                    fundTab === "deposit" ? "bg-lemon border border-ink" : "text-muted"
-                  }`}
-                >
-                  Deposit
-                </button>
-                <button
-                  onClick={() => setFundTab("withdraw")}
-                  className={`px-3 py-1 rounded-full text-xs font-extrabold ${
-                    fundTab === "withdraw" ? "bg-aqua border border-ink" : "text-muted"
-                  }`}
-                >
-                  Withdraw
-                </button>
+          {/* Real Non-Custodial Deposit & Withdraw Drawer (STRICTLY BLOCKED in Sponsored /king Mode) */}
+          {isSponsored ? (
+            <div className="w-full bg-ink text-white rounded-[24px] sticker p-4 flex flex-col gap-2">
+              <div className="font-display font-bold text-base flex items-center gap-2 text-lemon">
+                <Lock className="w-4 h-4" /> Sponsored Team Account · Withdrawals Disabled
               </div>
+              <p className="text-xs font-bold text-white/80 m-0 leading-relaxed">
+                You are trading on <strong>{sponsoredLabel || "Sponsored Slot"}</strong> funded by the
+                SnapPerp team vault. Withdrawals and external transfers are disabled; all sub-account
+                custody remains with the admin vault.
+              </p>
+              {onOpenAccess && (
+                <button
+                  type="button"
+                  onClick={() => onOpenAccess("king")}
+                  className="self-start h-9 px-3.5 rounded-xl bg-white text-ink font-display font-bold text-xs press mt-1"
+                >
+                  Manage Sponsored Session
+                </button>
+              )}
             </div>
-
-            {fundTab === "deposit" ? (
-              <>
-                <div className="grid grid-cols-2 gap-2">
+          ) : (
+            <div className="w-full bg-white rounded-[24px] sticker p-4 flex flex-col gap-3">
+              <div className="flex items-center justify-between">
+                <div className="font-display font-bold text-[17px]">Deposit &amp; Withdraw</div>
+                <div className="flex gap-1 bg-ground p-1 rounded-full border-2 border-ink">
                   <button
-                    onClick={() => setDestVenue("lighter")}
-                    className={`p-2.5 rounded-2xl border-2 text-left press ${
-                      destVenue === "lighter" ? "bg-long-tint border-ink" : "bg-ground border-ink/20"
+                    onClick={() => setFundTab("deposit")}
+                    className={`px-3 py-1 rounded-full text-xs font-extrabold ${
+                      fundTab === "deposit" ? "bg-lemon border border-ink" : "text-muted"
                     }`}
                   >
-                    <div className="font-display font-bold text-sm">⚡ Lighter L2</div>
-                    <div className="text-[11px] font-extrabold text-long-ink">0% trade fee · ~$0.02</div>
+                    Deposit
                   </button>
                   <button
-                    onClick={() => setDestVenue("hyperliquid")}
-                    className={`p-2.5 rounded-2xl border-2 text-left press ${
-                      destVenue === "hyperliquid" ? "bg-aqua border-ink" : "bg-ground border-ink/20"
+                    onClick={() => setFundTab("withdraw")}
+                    className={`px-3 py-1 rounded-full text-xs font-extrabold ${
+                      fundTab === "withdraw" ? "bg-aqua border border-ink" : "text-muted"
                     }`}
                   >
-                    <div className="font-display font-bold text-sm">💧 Hyperliquid</div>
-                    <div className="text-[11px] font-extrabold text-ink">Unified Perps L1</div>
+                    Withdraw
                   </button>
                 </div>
+              </div>
 
-                <div className="flex items-center justify-between gap-2 text-xs font-extrabold">
-                  <div className="flex items-center gap-2">
-                    <span className="text-muted">From:</span>
-                    {(["base", "arbitrum"] as const).map((c) => (
-                      <button
-                        key={c}
-                        onClick={() => setSourceChain(c)}
-                        className={`px-3 py-1.5 rounded-full border-2 capitalize ${
-                          sourceChain === c ? "bg-lilac border-ink text-ink" : "bg-white border-ink/20 text-muted"
-                        }`}
-                      >
-                        {c} USDC
-                      </button>
-                    ))}
+              {fundTab === "deposit" ? (
+                <>
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      onClick={() => setDestVenue("lighter")}
+                      className={`p-2.5 rounded-2xl border-2 text-left press ${
+                        destVenue === "lighter" ? "bg-long-tint border-ink" : "bg-ground border-ink/20"
+                      }`}
+                    >
+                      <div className="font-display font-bold text-sm">Lighter L2</div>
+                      <div className="text-[11px] font-extrabold text-long-ink">0% trade fee · ~$0.02</div>
+                    </button>
+                    <button
+                      onClick={() => setDestVenue("hyperliquid")}
+                      className={`p-2.5 rounded-2xl border-2 text-left press ${
+                        destVenue === "hyperliquid" ? "bg-aqua border-ink" : "bg-ground border-ink/20"
+                      }`}
+                    >
+                      <div className="font-display font-bold text-sm">Hyperliquid</div>
+                      <div className="text-[11px] font-extrabold text-ink">Unified Perps L1</div>
+                    </button>
                   </div>
-                </div>
 
-                {destVenue === "lighter" && !lighterAccount?.found && (
-                  <div className="bg-long-tint/70 rounded-xl border-2 border-ink px-3 py-1.5 text-[11px] font-extrabold text-long-ink">
-                    ✨ First Lighter deposit auto-creates your free L2 account right here (no leaving SnapPerp · $5 min · $0 bridge fee)!
+                  <div className="flex items-center justify-between gap-2 text-xs font-extrabold">
+                    <div className="flex items-center gap-2">
+                      <span className="text-muted">From:</span>
+                      {(["base", "arbitrum"] as const).map((c) => (
+                        <button
+                          key={c}
+                          onClick={() => setSourceChain(c)}
+                          className={`px-3 py-1.5 rounded-full border-2 capitalize ${
+                            sourceChain === c ? "bg-lilac border-ink text-ink" : "bg-white border-ink/20 text-muted"
+                          }`}
+                        >
+                          {c} USDC
+                        </button>
+                      ))}
+                    </div>
                   </div>
-                )}
+
+                  {destVenue === "lighter" && !lighterAccount?.found && (
+                    <div className="bg-long-tint/70 rounded-xl border-2 border-ink px-3 py-1.5 text-[11px] font-extrabold text-long-ink">
+                      First Lighter deposit auto-creates your free L2 account right here ($5 min · $0 bridge fee).
+                    </div>
+                  )}
 
                 <div className="flex gap-2 items-center">
                   <div className="relative flex-1">
@@ -795,11 +843,12 @@ export default function WalletPlayView({
               </>
             )}
 
-            <p className="text-[10.5px] font-bold text-muted text-center m-0 leading-snug">
-              100% non-custodial: Lighter charges 0.00% maker/taker fees; Hyperliquid builder fee is{" "}
-              {(BUILDER_FEE_BPS / 100).toFixed(2)}%.
-            </p>
-          </div>
+              <p className="text-[10.5px] font-bold text-muted text-center m-0 leading-snug">
+                100% non-custodial: Lighter charges 0.00% maker/taker fees; Hyperliquid builder fee is{" "}
+                {(BUILDER_FEE_BPS / 100).toFixed(2)}%.
+              </p>
+            </div>
+          )}
         </>
       )}
     </div>

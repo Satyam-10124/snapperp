@@ -77,7 +77,7 @@ export default function WinsStudioView({
   const isWin = headlinePnl >= 0;
   const pnlText = fmtPnl(headlinePnl);
   const shareUrl = `${APP_ORIGIN}/?snap=${encodeURIComponent(activeTrade.id)}&ref=${encodeURIComponent(refCode)}`;
-  const shareCopy = `${activeTrade.symbol} 3-DEX wall scalp · ${pnlText} (${activeTrade.rMultiple >= 0 ? "+" : ""}${activeTrade.rMultiple.toFixed(2)}R) on SnapPerp 🧸⚡`;
+  const shareCopy = `${activeTrade.symbol} 3-DEX wall scalp · ${pnlText} (${activeTrade.rMultiple >= 0 ? "+" : ""}${activeTrade.rMultiple.toFixed(2)}R) on SnapPerp`;
 
   async function saveOrSharePng() {
     if (!cardRef.current) return;

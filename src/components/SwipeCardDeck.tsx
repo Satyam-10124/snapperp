@@ -1,6 +1,18 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { AnimatePresence, motion, useMotionValue, useTransform } from "motion/react";
-import { RefreshCw, Sparkles, Info, CandlestickChart, ChevronRight, Zap, ShieldAlert } from "lucide-react";
+import {
+  RefreshCw,
+  Sparkles,
+  Info,
+  CandlestickChart,
+  ChevronRight,
+  Zap,
+  ShieldAlert,
+  HelpCircle,
+  X,
+  Layers,
+  Lock,
+} from "lucide-react";
 import {
   buildAssetPlaybookVariants,
   buildScalpPlan,
@@ -23,18 +35,29 @@ const RR_PRESETS = [
   { r: 3.0, label: "Run 3.0R" },
 ];
 
-function tedCommentary(m: MarketWallSnapshot): string {
-  if (m.blocked) return `5-Pillar Shield: ${m.verdict || "Wait for cleaner regime"}.`;
+const GUIDE_DISMISSED_KEY = "snapperp_guide_dismissed_v6";
+
+function isAPlusMarket(m: MarketWallSnapshot): boolean {
+  if (m.blocked) return false;
+  if (m.isAPlus) return true;
+  const v = String(m.verdict || "");
+  return v.startsWith("A+") || v.startsWith("★");
+}
+
+function setupCommentary(m: MarketWallSnapshot): string {
+  if (m.thesis) return m.thesis;
+  if (m.blocked) return `Risk shield active (${m.verdict || "Wait for cleaner structure"}).`;
   const sc = m.pillarScore ?? m.compositeWallPct;
-  if (Math.abs(sc) >= 34) {
-    return `★ 5-Pillar A+ ${m.side}! Score ${sc >= 0 ? "+" : ""}${sc.toFixed(0)} · ATR-sized.`;
+  if (isAPlusMarket(m)) {
+    return `${m.timeframeTag || "15m"} A+ ${m.side} · Score ${sc >= 0 ? "+" : ""}${sc.toFixed(0)} · ATR-sized stop.`;
   }
-  if (m.category === "metals") return `Macro Gold/Silver book: ${m.compositeWallPct >= 0 ? "+" : ""}${Math.round(m.compositeWallPct)}% wall on Lighter.`;
-  if (m.category === "stocks") return `24/7 US Equity wall on ${m.symbol}: ${m.compositeWallPct >= 0 ? "+" : ""}${Math.round(m.compositeWallPct)}%.`;
-  if (m.side === "LONG") {
-    return `5-venue bids +${Math.round(m.compositeWallPct)}% · RSI1h ${m.rsi1h ?? 50}.`;
+  if (m.category === "metals") {
+    return `Metals book skew ${m.compositeWallPct >= 0 ? "+" : ""}${Math.round(m.compositeWallPct)}% on Lighter & Hyperliquid.`;
   }
-  return `5-venue asks ${Math.round(m.compositeWallPct)}% · RSI1h ${m.rsi1h ?? 50}.`;
+  if (m.category === "stocks") {
+    return `24/7 US Equity orderflow on ${m.symbol}: ${m.compositeWallPct >= 0 ? "+" : ""}${Math.round(m.compositeWallPct)}% book skew.`;
+  }
+  return `${m.activeVenues || 3}-venue ${m.side === "LONG" ? "bids" : "asks"} ${m.compositeWallPct >= 0 ? "+" : ""}${Math.round(m.compositeWallPct)}% · 1h RSI ${m.rsi1h ?? 50}.`;
 }
 
 export default function SwipeCardDeck({
@@ -44,6 +67,8 @@ export default function SwipeCardDeck({
   mids,
   loading,
   mode,
+  isSponsored = false,
+  sponsoredLabel,
   liveVenue,
   lighterAvailable,
   hasLighterKey,
@@ -66,6 +91,8 @@ export default function SwipeCardDeck({
   mids: Record<string, number>;
   loading: boolean;
   mode: "PAPER" | "LIVE";
+  isSponsored?: boolean;
+  sponsoredLabel?: string;
   liveVenue: "lighter" | "hyperliquid";
   lighterAvailable: number;
   hasLighterKey: boolean;
@@ -83,29 +110,46 @@ export default function SwipeCardDeck({
   onSwipeSound: () => void;
 }) {
   const [cardView, setCardView] = useState<"default" | "chart" | "book">("default");
-  const [catFilter, setCatFilter] = useState<"aplus" | "all" | AssetCategory>("aplus");
+  const [catFilter, setCatFilter] = useState<"top" | "aplus" | "all" | AssetCategory>("top");
   const [customRiskDraft, setCustomRiskDraft] = useState<string>("");
   const [overrideArmedSym, setOverrideArmedSym] = useState<string | null>(null);
+  const [showGuide, setShowGuide] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(GUIDE_DISMISSED_KEY) !== "1";
+    } catch {
+      return true;
+    }
+  });
 
   useEffect(() => {
     setOverrideArmedSym(null);
   }, [selectedSymbol]);
 
-  const aPlusMarkets = markets.filter((m) => !m.blocked && (m.verdict || "").startsWith("★"));
+  const aPlusMarkets = markets.filter(isAPlusMarket);
+  const activeNonBlocked = markets.filter((m) => !m.blocked);
+  const cryptoCount = markets.filter((m) => m.category === "crypto").length;
+  const metalsCount = markets.filter((m) => m.category === "metals").length;
+  const stocksCount = markets.filter((m) => m.category === "stocks").length;
+
+  // "Top Feed" puts all A+ setups first, followed seamlessly by non-blocked markets so users never hit a dead end
   const filteredMarkets =
-    catFilter === "aplus"
-      ? aPlusMarkets.length
-        ? aPlusMarkets
-        : markets.filter((m) => !m.blocked)
-      : catFilter === "all"
-        ? markets
-        : markets.filter((m) => m.category === catFilter);
+    catFilter === "top"
+      ? activeNonBlocked.length
+        ? activeNonBlocked
+        : markets
+      : catFilter === "aplus"
+        ? aPlusMarkets.length
+          ? aPlusMarkets
+          : activeNonBlocked
+        : catFilter === "all"
+          ? markets
+          : markets.filter((m) => m.category === catFilter);
+
   const deckMarkets = filteredMarkets.length ? filteredMarkets : markets;
   const foundIdx = deckMarkets.findIndex((m) => m.symbol === selectedSymbol);
   const safeIdx = foundIdx >= 0 ? foundIdx : 0;
   const topSym = deckMarkets[safeIdx]?.symbol;
 
-  // Keep parent selectedSymbol (and right-hand TradingView chart!) 100% synced with the active ★ A+ card
   useEffect(() => {
     if (topSym && foundIdx < 0 && topSym !== selectedSymbol) {
       onSelectSymbol(topSym);
@@ -118,9 +162,10 @@ export default function SwipeCardDeck({
         <div className="w-28 h-28 rounded-full bg-lilac border-[2.5px] border-ink flex items-center justify-center animate-float">
           <Teddy size={84} mood="idle" />
         </div>
-        <div className="font-display font-bold text-xl">5-Pillar Engine scanning 18 markets…</div>
-        <p className="text-xs font-bold text-muted max-w-[270px]">
-          Computing 5-venue walls, Coinbase Spot, 15m CVD, 1h RSI, 15m ATR &amp; Kalshi/Polymarket macro across Crypto, Gold &amp; US Stocks.
+        <div className="font-display font-bold text-xl">Scanning 45 live markets…</div>
+        <p className="text-xs font-bold text-muted max-w-[280px]">
+          Aggregating orderbook depth, 15m taker CVD, 5m/15m/1h structure, and ATR stops across
+          Crypto, Metals, and 24/7 US Stocks.
         </p>
       </div>
     );
@@ -130,12 +175,12 @@ export default function SwipeCardDeck({
     return (
       <div className="px-5 pt-16 pb-28 flex flex-col items-center gap-4 text-center">
         <Teddy size={100} mood="sad" />
-        <div className="font-display font-bold text-xl">Order books are napping</div>
+        <div className="font-display font-bold text-xl">Market feed reconnecting</div>
         <button
           onClick={onRefresh}
           className="h-12 px-6 rounded-[18px] bg-lemon sticker press font-display font-bold text-base inline-flex items-center gap-2"
         >
-          <RefreshCw className="w-4 h-4" /> Re-scan walls
+          <RefreshCw className="w-4 h-4" /> Refresh orderbooks
         </button>
       </div>
     );
@@ -153,8 +198,8 @@ export default function SwipeCardDeck({
     maxNotionalCap,
     mode === "LIVE" ? liveAccountValue : 1000
   );
-  const feeBpsRt = mode === "LIVE" && liveVenue === "hyperliquid" ? 8.64 : 0;
-  // Auto-snap effective risk to max reachable when live balance caps below current riskUsd
+  const effectiveVenue = isSponsored ? "lighter" : liveVenue;
+  const feeBpsRt = mode === "LIVE" && effectiveVenue === "hyperliquid" ? 8.64 : 0;
   const maxChipVal = riskChips.length > 0 ? riskChips[riskChips.length - 1].value : 10;
   const effectiveRiskUsd =
     maxNotionalCap && riskUsd > maxChipVal * 1.05 && !customRiskDraft
@@ -178,9 +223,12 @@ export default function SwipeCardDeck({
   const isLong = plan.market.side === "LONG";
   const isBlockedCard = Boolean(market.blocked) && variantId !== "fade";
   const isOverrideArmed = isBlockedCard && overrideArmedSym === market.symbol;
+  const needsLighterKeyActivation =
+    mode === "LIVE" && effectiveVenue === "lighter" && !isSponsored && !hasLighterKey;
+  const totalVariantsCount = markets.length * 8;
 
   const attemptSnap = () => {
-    if (mode === "LIVE" && liveVenue === "lighter" && !hasLighterKey) {
+    if (needsLighterKeyActivation) {
       void onActivateLighterOneTap();
       return;
     }
@@ -204,56 +252,116 @@ export default function SwipeCardDeck({
     onSelectSymbol(sym);
   };
 
+  const dismissGuide = () => {
+    setShowGuide(false);
+    try {
+      localStorage.setItem(GUIDE_DISMISSED_KEY, "1");
+    } catch {
+      // ignore
+    }
+  };
+
   return (
     <div className="px-4 sm:px-5 lg:px-0">
-      {/* Asset Class & ★ A+ Quality Filter Row */}
-      <div className="flex gap-1.5 pt-2 pb-1 overflow-x-auto no-scrollbar">
-        {(
-          [
-            { id: "aplus", label: `★ A+ (${aPlusMarkets.length})` },
-            { id: "all", label: "All 18" },
-            { id: "crypto", label: "🔥 Crypto" },
-            { id: "metals", label: "🥇 Gold" },
-            { id: "stocks", label: "📈 Stocks" },
-          ] as const
-        ).map((c) => (
+      {/* Collapsible 3-Step Plain-English Guide so First-Time Users Understand SnapPerp in 5 Seconds */}
+      {showGuide && (
+        <div className="mt-1.5 mb-1 bg-white rounded-[18px] border-2 border-ink px-3 py-2.5 shadow-[2px_2px_0_#16122b]">
+          <div className="flex items-center justify-between gap-2 mb-1">
+            <span className="text-[11px] font-black text-ink inline-flex items-center gap-1.5">
+              <HelpCircle className="w-3.5 h-3.5 text-ink" /> How SnapPerp works
+            </span>
+            <button
+              type="button"
+              onClick={dismissGuide}
+              className="text-[10.5px] font-extrabold text-muted hover:text-ink inline-flex items-center gap-0.5"
+              aria-label="Hide guide"
+            >
+              Got it <X className="w-3 h-3" />
+            </button>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5 text-[10.5px] font-bold text-muted leading-snug">
+            <div className="bg-ground rounded-xl px-2 py-1.5 border border-ink/15">
+              <strong className="text-ink sm:block">1. Pick Setup: </strong>
+              Swipe {markets.length} markets × 8 strategies ({totalVariantsCount} live).
+            </div>
+            <div className="bg-ground rounded-xl px-2 py-1.5 border border-ink/15">
+              <strong className="text-ink sm:block">2. Fix Max Loss: </strong>
+              Set exact USD risk — Stop &amp; Target size automatically.
+            </div>
+            <div className="bg-ground rounded-xl px-2 py-1.5 border border-ink/15">
+              <strong className="text-ink sm:block">3. Execute 1-Tap: </strong>
+              Swipe right or tap Snap. Exchange OCO Stop/Target attaches live.
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Clean Asset Class & A+ Quality Filter Row */}
+      <div className="flex items-center justify-between gap-1.5 pt-1.5 pb-1">
+        <div className="flex gap-1.5 overflow-x-auto no-scrollbar">
+          {(
+            [
+              { id: "top", label: `Top Feed (${activeNonBlocked.length})` },
+              { id: "aplus", label: `A+ Only (${aPlusMarkets.length})` },
+              { id: "crypto", label: `Crypto (${cryptoCount})` },
+              { id: "metals", label: `Metals (${metalsCount})` },
+              { id: "stocks", label: `Stocks (${stocksCount})` },
+              { id: "all", label: `All ${markets.length}` },
+            ] as const
+          ).map((c) => (
+            <button
+              key={c.id}
+              onClick={() => {
+                setCatFilter(c.id);
+                const list =
+                  c.id === "top"
+                    ? activeNonBlocked.length
+                      ? activeNonBlocked
+                      : markets
+                    : c.id === "aplus"
+                      ? aPlusMarkets.length
+                        ? aPlusMarkets
+                        : activeNonBlocked
+                      : c.id === "all"
+                        ? markets
+                        : markets.filter((m) => m.category === c.id);
+                if (list[0]) onSelectSymbol(list[0].symbol);
+              }}
+              className={`shrink-0 px-2.5 py-1 rounded-full text-[11px] font-black border-2 border-ink press ${
+                catFilter === c.id
+                  ? c.id === "aplus" || c.id === "top"
+                    ? "bg-long text-ink"
+                    : "bg-lemon text-ink"
+                  : "bg-white text-muted"
+              }`}
+            >
+              {c.label}
+            </button>
+          ))}
+        </div>
+        {!showGuide && (
           <button
-            key={c.id}
-            onClick={() => {
-              setCatFilter(c.id);
-              const list =
-                c.id === "aplus"
-                  ? aPlusMarkets.length
-                    ? aPlusMarkets
-                    : markets
-                  : c.id === "all"
-                    ? markets
-                    : markets.filter((m) => m.category === c.id);
-              if (list[0]) onSelectSymbol(list[0].symbol);
-            }}
-            className={`shrink-0 px-2.5 py-1 rounded-full text-[11px] font-black border-2 border-ink press ${
-              catFilter === c.id
-                ? c.id === "aplus"
-                  ? "bg-long text-ink"
-                  : "bg-lemon text-ink"
-                : "bg-white text-muted"
-            }`}
+            type="button"
+            onClick={() => setShowGuide(true)}
+            title="Show how SnapPerp works"
+            className="shrink-0 w-7 h-7 rounded-full bg-white border-2 border-ink flex items-center justify-center text-muted hover:text-ink"
           >
-            {c.label}
+            <HelpCircle className="w-3.5 h-3.5" />
           </button>
-        ))}
+        )}
       </div>
 
-      {/* Scrollable coin switcher pills with live side dot */}
+      {/* Scrollable Coin Switcher Pills with Live Side Indicator */}
       <div className="flex gap-1.5 pt-1 pb-1 overflow-x-auto no-scrollbar">
         {deckMarkets.map((c, i) => {
           const active = i === safeIdx;
           const longDot = c.side === "LONG";
+          const aPlus = isAPlusMarket(c);
           return (
             <button
               key={c.symbol}
               onClick={() => selectCoin(c.symbol)}
-              className={`shrink-0 h-9 px-2.5 rounded-[13px] font-extrabold text-[12.5px] sticker-sm press flex items-center gap-1.5 ${
+              className={`shrink-0 h-8 px-2.5 rounded-[12px] font-extrabold text-[12px] sticker-sm press flex items-center gap-1.5 ${
                 active ? "bg-aqua text-ink" : "bg-white text-ink"
               }`}
             >
@@ -263,14 +371,18 @@ export default function SwipeCardDeck({
                 }`}
               />
               {c.symbol}
-              {(c.verdict || "").startsWith("★") && <span className="text-[10px]">★</span>}
+              {aPlus && (
+                <span className="text-[9px] font-black px-1 rounded bg-long-tint text-long-ink border border-ink/30">
+                  A+
+                </span>
+              )}
             </button>
           );
         })}
       </div>
 
-      {/* Stacked Sticker Swipe Deck */}
-      <div className="relative mt-2.5 w-full">
+      {/* Stacked Swipe Deck */}
+      <div className="relative mt-2 w-full">
         <div className="absolute inset-x-3.5 top-3 -bottom-2.5 bg-lilac-deep rounded-blob border-2 border-ink pointer-events-none" />
         <div className="absolute inset-x-1.5 top-1.5 -bottom-1 bg-lilac rounded-blob border-2 border-ink pointer-events-none" />
 
@@ -290,19 +402,24 @@ export default function SwipeCardDeck({
                   mood={
                     market.blocked
                       ? "worried"
-                      : (market.verdict || "").startsWith("★")
+                      : isAPlusMarket(market)
                         ? "happy"
                         : market.verdict === "WAIT"
                           ? "sleepy"
                           : "idle"
                   }
-                  size={46}
+                  size={44}
                 />
                 <div className="min-w-0">
                   <div className="flex items-center gap-1.5 flex-wrap">
                     <span className="font-display font-bold text-[18px] leading-tight">
                       {market.symbol}-PERP
                     </span>
+                    {isAPlusMarket(market) && (
+                      <span className="text-[9.5px] font-black px-1.5 py-0.5 rounded-full bg-long text-ink border border-ink">
+                        {market.timeframeTag === "5m" ? "A+ 5m" : "A+"}
+                      </span>
+                    )}
                     <span className="text-[10px] font-extrabold px-1.5 py-0.5 rounded-full bg-ground border border-ink/25 text-muted">
                       {market.confidence}%
                     </span>
@@ -312,6 +429,9 @@ export default function SwipeCardDeck({
                     <span className={market.chg24hPct >= 0 ? "text-long-ink" : "text-short-ink"}>
                       {market.chg24hPct >= 0 ? "+" : ""}
                       {market.chg24hPct.toFixed(1)}%
+                    </span>
+                    <span className="text-[10px] text-muted font-mono">
+                      · {safeIdx + 1}/{deckMarkets.length}
                     </span>
                   </div>
                 </div>
@@ -324,7 +444,7 @@ export default function SwipeCardDeck({
                     e.stopPropagation();
                     setCardView((v) => (v === "chart" ? "default" : "chart"));
                   }}
-                  title="Toggle live candlestick chart"
+                  title="Toggle inline chart"
                   className={`w-8 h-8 rounded-full border-2 border-ink flex items-center justify-center press ${
                     cardView === "chart" ? "bg-aqua" : "bg-ground"
                   }`}
@@ -337,7 +457,7 @@ export default function SwipeCardDeck({
                     e.stopPropagation();
                     setCardView((v) => (v === "book" ? "default" : "book"));
                   }}
-                  title="Toggle 3-DEX order book details"
+                  title="Toggle 5-Pillar metrics breakdown"
                   className={`w-8 h-8 rounded-full border-2 border-ink flex items-center justify-center press ${
                     cardView === "book" ? "bg-lemon" : "bg-ground"
                   }`}
@@ -349,17 +469,17 @@ export default function SwipeCardDeck({
                     isLong ? "bg-long-tint text-long-ink" : "bg-short-tint text-short-ink"
                   }`}
                 >
-                  {market.side}
+                  {plan.market.side}
                 </span>
               </div>
             </div>
 
-            {/* Ted's Live Vibe / Active Variant Thesis Callout */}
-            <div className="bg-lilac rounded-2xl px-3 py-2 border-2 border-ink flex items-center justify-between gap-2 min-w-0">
-              <div className="flex items-center gap-1.5 min-w-0">
-                <Sparkles className="w-3.5 h-3.5 shrink-0 text-ink" />
-                <span className="font-extrabold text-[11.5px] leading-snug truncate">
-                  {variantId === "flagship" ? tedCommentary(market) : activeVariant.thesis}
+            {/* Plain-English Setup Reason Callout */}
+            <div className="bg-lilac rounded-2xl px-3 py-2 border-2 border-ink flex items-start justify-between gap-2 min-w-0">
+              <div className="flex items-start gap-1.5 min-w-0">
+                <Sparkles className="w-3.5 h-3.5 shrink-0 text-ink mt-0.5" />
+                <span className="font-extrabold text-[11.5px] leading-snug">
+                  {variantId === "flagship" ? setupCommentary(market) : activeVariant.thesis}
                 </span>
               </div>
               <span className="shrink-0 text-[10px] font-black px-2 py-0.5 rounded-full bg-white border border-ink">
@@ -367,36 +487,44 @@ export default function SwipeCardDeck({
               </span>
             </div>
 
-            {/* 8-Variant Institutional Trade Playbook Strip (Single Asset -> 8 Live Strategies!) */}
-            <div className="flex gap-1.5 overflow-x-auto no-scrollbar -mx-0.5 px-0.5" onPointerDown={(e) => e.stopPropagation()}>
-              {playbookVariants.map((v) => {
-                const active = v.id === variantId;
-                return (
-                  <button
-                    key={v.id}
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setVariantId(v.id);
-                      if (v.id === "flagship") setTargetR(2.25);
-                      onSwipeSound();
-                    }}
-                    title={`${v.name} (${v.horizon}) — ${v.thesis}`}
-                    className={`shrink-0 px-2.5 py-1 rounded-full text-[10.5px] font-black border-[1.5px] border-ink press ${
-                      active
-                        ? v.contrarian
-                          ? "bg-short text-ink shadow-[1.5px_1.5px_0_#16122b]"
-                          : "bg-aqua text-ink shadow-[1.5px_1.5px_0_#16122b]"
-                        : "bg-ground text-ink/80"
-                    }`}
-                  >
-                    {v.badge}
-                  </button>
-                );
-              })}
+            {/* 8-Variant Playbook Strip per Asset (45 × 8 = 360 Swipable Strategies) */}
+            <div className="flex flex-col gap-1" onPointerDown={(e) => e.stopPropagation()}>
+              <div className="flex items-center justify-between text-[10px] font-black text-muted uppercase tracking-wide px-0.5">
+                <span className="inline-flex items-center gap-1">
+                  <Layers className="w-3 h-3" /> Strategy Variant (8 on {market.symbol})
+                </span>
+                <span>{activeVariant.horizon}</span>
+              </div>
+              <div className="flex gap-1.5 overflow-x-auto no-scrollbar -mx-0.5 px-0.5">
+                {playbookVariants.map((v) => {
+                  const active = v.id === variantId;
+                  return (
+                    <button
+                      key={v.id}
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setVariantId(v.id);
+                        if (v.id === "flagship") setTargetR(2.25);
+                        onSwipeSound();
+                      }}
+                      title={`${v.name} (${v.horizon}) — ${v.thesis}`}
+                      className={`shrink-0 px-2.5 py-1 rounded-full text-[10.5px] font-black border-[1.5px] border-ink press ${
+                        active
+                          ? v.contrarian
+                            ? "bg-short text-ink shadow-[1.5px_1.5px_0_#16122b]"
+                            : "bg-aqua text-ink shadow-[1.5px_1.5px_0_#16122b]"
+                          : "bg-ground text-ink/80"
+                      }`}
+                    >
+                      {v.badge}
+                    </button>
+                  );
+                })}
+              </div>
             </div>
 
-            {/* Mode 1: Inline Live Candle Chart inside the card! */}
+            {/* Inline Chart OR Orderbook Walls + Entry/Stop/Target */}
             {cardView === "chart" ? (
               <div onPointerDown={(e) => e.stopPropagation()}>
                 <CandleChart
@@ -406,22 +534,20 @@ export default function SwipeCardDeck({
                   entryPx={plan.entryPx}
                   slPx={plan.slPx}
                   tpPx={plan.tpPx}
-                  side={market.side}
+                  side={plan.market.side}
                   compact
                 />
               </div>
             ) : (
               <>
-                {/* 3-DEX Tug-of-War Wall Meter */}
                 <WallMeter
                   compositeWallPct={market.compositeWallPct}
                   bnImbPct={market.bnImbPct}
                   hlImbPct={market.hlImbPct}
                   ltImbPct={market.ltImbPct}
-                  hasBinance={market.category === "crypto" && market.symbol !== "HYPE"}
+                  hasBinance={market.category === "crypto" && market.bnImbPct !== 0}
                 />
 
-                {/* Mode 2: 5-Pillar Quant Breakdown OR Entry/Stop/Target */}
                 {cardView === "book" ? (
                   <div className="bg-ground rounded-2xl border-2 border-ink p-3 flex flex-col gap-1.5 text-[11.5px] font-extrabold">
                     <div className="flex justify-between gap-2">
@@ -429,6 +555,12 @@ export default function SwipeCardDeck({
                       <span className="font-mono text-ink">
                         {(market.pillarScore ?? 0) >= 0 ? "+" : ""}
                         {(market.pillarScore ?? 0).toFixed(1)} · {market.verdict || "SCAN"}
+                      </span>
+                    </div>
+                    <div className="flex justify-between gap-2">
+                      <span className="text-muted">Trend (5m / 15m)</span>
+                      <span className="font-mono">
+                        {market.trend5m || "FLAT"} / {market.trend15m || "FLAT"}
                       </span>
                     </div>
                     <div className="flex justify-between gap-2">
@@ -445,14 +577,14 @@ export default function SwipeCardDeck({
                       </span>
                     </div>
                     <div className="flex justify-between gap-2">
-                      <span className="text-muted">Funding · OI</span>
+                      <span className="text-muted">Funding · Open Interest</span>
                       <span className="font-mono">
                         {market.fundingAnnPct >= 0 ? "+" : ""}
                         {market.fundingAnnPct.toFixed(1)}% · ${market.oiUsdM.toFixed(0)}M
                       </span>
                     </div>
                     <div className="flex justify-between gap-2">
-                      <span className="text-muted">Key Walls (B / A)</span>
+                      <span className="text-muted">Key Liquidity (Bid / Ask)</span>
                       <span className="font-mono truncate">
                         {market.keyBidWall} / {market.keyAskWall}
                       </span>
@@ -468,11 +600,11 @@ export default function SwipeCardDeck({
               </>
             )}
 
-            {/* Risk Chips ($5 -> $5M Equity-Calibrated + Custom $ Risk Input!) */}
+            {/* Equity-Calibrated Risk Chips + Custom USD Risk */}
             <div>
               <div className="flex items-center justify-between gap-2 text-xs font-extrabold text-muted mb-1.5">
                 <span className="truncate">
-                  Risk per snap
+                  Max loss per trade
                   {mode === "LIVE" && liveAccountValue ? ` · ${formatShortUsd(plan.marginUsd)} margin` : ""}
                 </span>
                 <span className="text-[10.5px] font-mono shrink-0">
@@ -480,9 +612,19 @@ export default function SwipeCardDeck({
                 </span>
               </div>
               <div className="flex items-center gap-1.5" onPointerDown={(e) => e.stopPropagation()}>
-                <div className={`flex-1 grid gap-1.5 ${riskChips.length === 3 ? "grid-cols-3" : riskChips.length === 2 ? "grid-cols-2" : "grid-cols-4"}`}>
+                <div
+                  className={`flex-1 grid gap-1.5 ${
+                    riskChips.length === 3
+                      ? "grid-cols-3"
+                      : riskChips.length === 2
+                        ? "grid-cols-2"
+                        : "grid-cols-4"
+                  }`}
+                >
                   {riskChips.map((chip) => {
-                    const isActive = !customRiskDraft && Math.abs(chip.value - effectiveRiskUsd) < Math.max(0.03, chip.value * 0.03);
+                    const isActive =
+                      !customRiskDraft &&
+                      Math.abs(chip.value - effectiveRiskUsd) < Math.max(0.03, chip.value * 0.03);
                     return (
                       <button
                         key={`${chip.label}-${chip.value}`}
@@ -511,9 +653,10 @@ export default function SwipeCardDeck({
                   })}
                 </div>
 
-                {/* Custom $ Risk Box (Works seamlessly from $0.25 to $100,000+!) */}
                 <div className="relative w-[72px] shrink-0">
-                  <span className="absolute left-2 top-1/2 -translate-y-1/2 text-[11px] font-black text-muted">$</span>
+                  <span className="absolute left-2 top-1/2 -translate-y-1/2 text-[11px] font-black text-muted">
+                    $
+                  </span>
                   <input
                     type="number"
                     min={0.1}
@@ -537,11 +680,11 @@ export default function SwipeCardDeck({
               </div>
             </div>
 
-            {/* Whale Book-Depth Impact Guard (>10% of ±0.5% book depth -> Auto 50/50 Split Limit+Market!) */}
+            {/* Book-Depth Impact Guard */}
             {plan.useSplitExecution && (
               <div className="bg-lemon/80 rounded-2xl border-2 border-ink px-2.5 py-1.5 text-[10.5px] font-black text-ink flex items-center justify-between gap-2">
                 <span>
-                  🐳 Impact Guard ({plan.bookImpactPct}% of book) · Auto 50/50 Split!
+                  Impact Guard ({plan.bookImpactPct}% depth) · Auto 50/50 Split
                 </span>
                 <span className="font-mono shrink-0">
                   50% Lim {fmtPx(plan.splitLimitPx, market.pxDecimals)}
@@ -549,18 +692,19 @@ export default function SwipeCardDeck({
               </div>
             )}
 
-            {/* Target Style (Scalp 1.8R / Std 2.25R / Runner 3.0R) */}
+            {/* Target R:R Selector */}
             <div className="flex items-center justify-between gap-1.5">
-              <span className="text-[11px] font-extrabold text-muted shrink-0">Target R:R</span>
+              <span className="text-[11px] font-extrabold text-muted shrink-0">Reward Target</span>
               <div className="flex items-center gap-1">
                 {RR_PRESETS.map((p) => {
-                  const on = Math.abs(targetR - p.r) < 0.05;
+                  const on = variantId === "flagship" && Math.abs(targetR - p.r) < 0.05;
                   return (
                     <button
                       key={p.r}
                       type="button"
                       onClick={(e) => {
                         e.stopPropagation();
+                        setVariantId("flagship");
                         setTargetR(p.r);
                         onSwipeSound();
                       }}
@@ -575,14 +719,14 @@ export default function SwipeCardDeck({
               </div>
             </div>
 
-            {/* Ice-Blue Net Payoff & Real Fee Bar */}
+            {/* Net Payoff & Real Fee Bar */}
             <div className="bg-ice rounded-[14px] px-2.5 py-2 border-2 border-ink flex flex-col gap-1">
               <div className="flex justify-between items-center gap-1 text-[12px] font-extrabold">
                 <span>
-                  Loss <span className="text-short-ink">-${plan.netRiskUsd.toFixed(2)}</span>
+                  Max Loss <span className="text-short-ink">-${plan.netRiskUsd.toFixed(2)}</span>
                 </span>
                 <span>
-                  Net TP <span className="text-long-ink">+${plan.netRewardUsd.toFixed(2)}</span>
+                  Net Target <span className="text-long-ink">+${plan.netRewardUsd.toFixed(2)}</span>
                 </span>
                 <span className="px-2 py-0.5 rounded-full bg-white border border-ink text-[#5B4A9E] text-[11px]">
                   {plan.netRr.toFixed(2)}R
@@ -590,16 +734,20 @@ export default function SwipeCardDeck({
               </div>
               {mode === "LIVE" && (
                 <div className="flex justify-between items-center text-[10px] font-extrabold text-muted">
-                  <span>
-                    {liveVenue === "lighter" ? (
-                      <span className="text-long-ink">⚡ Lighter Fee: $0.00 (0.00%!)</span>
+                  <span className="inline-flex items-center gap-1">
+                    {isSponsored ? (
+                      <span className="text-long-ink inline-flex items-center gap-1">
+                        <Lock className="w-3 h-3" /> {sponsoredLabel || "Sponsored Desk"} · 0.00% Fee
+                      </span>
+                    ) : effectiveVenue === "lighter" ? (
+                      <span className="text-long-ink">Lighter L2 Fee: $0.00 (0.00%)</span>
                     ) : (
-                      <span>💧 Est. HL Fee: ~${plan.estFeeUsd.toFixed(2)} RT</span>
+                      <span>Est. Hyperliquid Fee: ~${plan.estFeeUsd.toFixed(2)} RT</span>
                     )}
                   </span>
                   <span>
-                    {liveVenue === "hyperliquid" && lighterAvailable >= 2
-                      ? "Switch to Lighter in header to save fees!"
+                    {!isSponsored && effectiveVenue === "hyperliquid" && lighterAvailable >= 2
+                      ? "Switch to Lighter for 0% fees"
                       : `SL -${((Math.abs(plan.entryPx - plan.slPx) / plan.entryPx) * 100).toFixed(2)}%`}
                   </span>
                 </div>
@@ -609,17 +757,17 @@ export default function SwipeCardDeck({
         </AnimatePresence>
       </div>
 
-      {/* Single Non-Duplicated Contextual Lighter 1-Tap Activation Strip (Only shown if Lighter selected & not yet activated) */}
-      {mode === "LIVE" && liveVenue === "lighter" && !hasLighterKey && (
+      {/* Contextual Lighter 1-Tap Activation Strip (Hidden in Sponsored Team Mode) */}
+      {needsLighterKeyActivation && (
         <div className="mt-3 bg-lemon rounded-[18px] border-2 border-ink px-3 py-2.5 flex items-center justify-between gap-2 shadow-[2px_2px_0_#16122b]">
           <div className="min-w-0">
             <div className="text-[12px] font-black text-ink flex items-center gap-1">
-              <Zap className="w-3.5 h-3.5 shrink-0" /> Unlock 0.00%-Fee 1-Tap Trading
+              <Zap className="w-3.5 h-3.5 shrink-0" /> Enable 0.00%-Fee 1-Tap Trading
             </div>
             <div className="text-[10.5px] font-extrabold text-ink/80 truncate">
               {lighterAvailable > 0
-                ? `$${lighterAvailable.toFixed(2)} ready on Lighter — sign 1 message (no key copy-paste!).`
-                : "Sign 1 message to register a trading-only Lighter key."}
+                ? `$${lighterAvailable.toFixed(2)} ready on Lighter — sign 1 message to register a trading-only key.`
+                : "Sign 1 message to register a trading-only Lighter API key."}
             </div>
           </div>
           <button
@@ -633,25 +781,25 @@ export default function SwipeCardDeck({
         </div>
       )}
 
-      {/* Hard Institutional Shield Banner on BLOCKED Cards (Falling Knife / BTC Crash / Squeeze Risk) */}
+      {/* Institutional Shield Warning on Blocked Cards */}
       {isBlockedCard && (
         <div className="mt-3 bg-short-tint rounded-[18px] border-2 border-ink px-3 py-2 flex items-center gap-2 text-[11px] font-extrabold text-short-ink">
           <ShieldAlert className="w-4 h-4 shrink-0" />
           <span>
-            <strong>Ted&apos;s Institutional Shield ({market.verdict}):</strong>{" "}
+            <strong>Risk Shield ({market.verdict}):</strong>{" "}
             {isOverrideArmed
-              ? "Override armed — tap again to force this counter-regime snap."
-              : "Counter-trend trap detected! Skip to a ★ A+ card or double-tap to override."}
+              ? "Override armed — tap again to force this counter-regime entry."
+              : "Counter-trend regime detected. Swipe next for an A+ setup or double-tap to override."}
           </span>
         </div>
       )}
 
-      {/* Big Tactile Skip + Snap Action Row */}
+      {/* Skip + Execute Action Row */}
       <div className="flex gap-2.5 pt-3.5">
         <button
           onClick={skip}
-          aria-label="Skip card"
-          title="Skip to next wall"
+          aria-label="Next setup"
+          title="Next market setup"
           className="w-14 h-14 rounded-[20px] bg-white sticker press flex items-center justify-center shrink-0"
         >
           <svg width="22" height="22" viewBox="0 0 24 24" aria-hidden="true">
@@ -663,7 +811,7 @@ export default function SwipeCardDeck({
           onClick={attemptSnap}
           disabled={busy}
           className={`flex-1 h-14 rounded-[20px] sticker press flex items-center justify-center gap-2 font-display font-bold text-[16.5px] text-ink ${
-            mode === "LIVE" && liveVenue === "lighter" && !hasLighterKey
+            needsLighterKeyActivation
               ? "bg-lemon"
               : isBlockedCard && !isOverrideArmed
                 ? "bg-lemon"
@@ -674,8 +822,8 @@ export default function SwipeCardDeck({
         >
           {isBlockedCard && !isOverrideArmed ? <ShieldAlert className="w-4 h-4" /> : <Bolt />}
           {busy
-            ? "Working…"
-            : mode === "LIVE" && liveVenue === "lighter" && !hasLighterKey
+            ? "Submitting…"
+            : needsLighterKeyActivation
               ? "Activate Lighter 0% (1-Tap)"
               : isBlockedCard && !isOverrideArmed
                 ? `Shield: ${market.verdict} (Override?)`
@@ -683,24 +831,28 @@ export default function SwipeCardDeck({
                   ? `Confirm Forced ${isLong ? "Long" : "Short"}`
                   : mode === "PAPER"
                     ? `Practice ${isLong ? "Long" : "Short"}`
-                    : plan.useSplitExecution
-                      ? `Split Snap ${isLong ? "Long" : "Short"} · ${liveVenue === "lighter" ? "0%" : "HL"}`
-                      : `Snap ${isLong ? "Long" : "Short"} · ${liveVenue === "lighter" ? "0% Fee" : "HL"}`}
+                    : isSponsored
+                      ? `Sponsored ${isLong ? "Long" : "Short"} · 0% Fee`
+                      : plan.useSplitExecution
+                        ? `Split ${isLong ? "Long" : "Short"} · ${effectiveVenue === "lighter" ? "0%" : "HL"}`
+                        : `Snap ${isLong ? "Long" : "Short"} · ${effectiveVenue === "lighter" ? "0% Fee" : "HL"}`}
         </button>
       </div>
 
       <div className="flex items-center justify-center gap-1.5 text-[11px] font-extrabold text-muted pt-2.5 pb-28 lg:pb-6 text-center px-4">
         <span>
           {mode === "PAPER"
-            ? "PRACTICE ARENA: Play money only · real money is completely isolated."
-            : liveVenue === "lighter"
-              ? "REAL USDC on Lighter L2: 0.00% maker & taker fees + native exchange OCO SL/TP."
-              : "REAL USDC on Hyperliquid L1: 1-Tap session agent + atomic exchange SL/TP."}
+            ? `Practice Arena: Simulated balance only · ${markets.length} markets (${totalVariantsCount} live strategies).`
+            : isSponsored
+              ? `Sponsored Team Desk (${sponsoredLabel || "Slot"}): 0.00% Lighter fees · withdrawals locked to admin vault.`
+              : effectiveVenue === "lighter"
+                ? "Live Lighter L2: 0.00% maker & taker fees with native exchange OCO stops."
+                : "Live Hyperliquid L1: 1-Tap session agent with atomic exchange SL/TP."}
         </span>
         <button
           onClick={onRefresh}
           className="inline-flex items-center gap-0.5 underline text-ink shrink-0"
-          title="Refresh 3-DEX books"
+          title="Refresh orderbooks"
         >
           <ChevronRight className="w-3 h-3" />
         </button>
@@ -747,14 +899,14 @@ function SwipeableStickerCard({
           isLong ? "bg-long text-ink" : "bg-short text-ink"
         }`}
       >
-        ⚡ SNAP {isLong ? "LONG!" : "SHORT!"}
+        SNAP {isLong ? "LONG" : "SHORT"}
       </motion.div>
 
       <motion.div
         style={{ opacity: skipOpacity }}
         className="pointer-events-none absolute top-5 right-5 z-20 px-3 py-1 rounded-xl border-[2.5px] border-ink bg-lemon text-ink font-display font-bold text-lg rotate-12 shadow-[3px_3px_0_#16122b]"
       >
-        NEXT →
+        NEXT
       </motion.div>
 
       {children}

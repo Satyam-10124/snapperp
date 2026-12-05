@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -5,6 +6,54 @@ import { DatabaseSync } from "node:sqlite";
 const DATA_DIR = path.join(path.dirname(new URL(import.meta.url).pathname), "data");
 fs.mkdirSync(DATA_DIR, { recursive: true });
 const DB_PATH = path.join(DATA_DIR, "snapperp.db");
+
+function loadOrCreateSecretFile(filename, envVarName, byteLen = 24) {
+  const fromEnv = String(process.env[envVarName] || "").trim();
+  if (fromEnv.length >= 12) return fromEnv;
+  const fp = path.join(DATA_DIR, filename);
+  try {
+    if (fs.existsSync(fp)) {
+      const existing = fs.readFileSync(fp, "utf8").trim();
+      if (existing.length >= 12) return existing;
+    }
+  } catch {
+    // regenerate below
+  }
+  const fresh = crypto.randomBytes(byteLen).toString("hex");
+  fs.writeFileSync(fp, `${fresh}\n`, { mode: 0o600 });
+  return fresh;
+}
+
+const VAULT_ENC_KEY = crypto
+  .createHash("sha256")
+  .update(loadOrCreateSecretFile(".king_vault_key", "KING_VAULT_SECRET", 32))
+  .digest();
+const KING_ADMIN_SECRET = loadOrCreateSecretFile(".king_admin_key", "KING_ADMIN_KEY", 20);
+
+export function verifyKingAdminKey(provided) {
+  const clean = String(provided || "").trim();
+  if (!clean) return false;
+  const a = Buffer.from(clean);
+  const b = Buffer.from(KING_ADMIN_SECRET);
+  if (a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
+}
+
+function encryptSecret(plaintext) {
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv("aes-256-gcm", VAULT_ENC_KEY, iv);
+  const enc = Buffer.concat([cipher.update(String(plaintext), "utf8"), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return `${iv.toString("hex")}:${tag.toString("hex")}:${enc.toString("hex")}`;
+}
+
+function decryptSecret(blob) {
+  const [ivHex, tagHex, encHex] = String(blob || "").split(":");
+  if (!ivHex || !tagHex || !encHex) throw new Error("Corrupted encrypted key payload");
+  const decipher = crypto.createDecipheriv("aes-256-gcm", VAULT_ENC_KEY, Buffer.from(ivHex, "hex"));
+  decipher.setAuthTag(Buffer.from(tagHex, "hex"));
+  return Buffer.concat([decipher.update(Buffer.from(encHex, "hex")), decipher.final()]).toString("utf8");
+}
 
 const db = new DatabaseSync(DB_PATH);
 db.exec(`
@@ -60,6 +109,48 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS idx_snaps_user ON snaps(user_id, opened_at DESC);
   CREATE INDEX IF NOT EXISTS idx_snaps_recent ON snaps(opened_at DESC);
   CREATE INDEX IF NOT EXISTS idx_users_ref ON users(referred_by);
+
+  CREATE TABLE IF NOT EXISTS king_codes (
+    code TEXT PRIMARY KEY,
+    slot_num INTEGER NOT NULL,
+    label TEXT NOT NULL,
+    lighter_account_index INTEGER NOT NULL,
+    lighter_api_key_index INTEGER NOT NULL,
+    encrypted_api_key TEXT NOT NULL,
+    allocated_usd REAL NOT NULL DEFAULT 5.1,
+    claimed_by_user_id TEXT,
+    session_token TEXT UNIQUE,
+    revoked INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL,
+    claimed_at INTEGER,
+    last_used_at INTEGER
+  );
+
+  CREATE TABLE IF NOT EXISTS bonus_codes (
+    code TEXT PRIMARY KEY,
+    amount_usd REAL NOT NULL DEFAULT 5.0,
+    mode TEXT NOT NULL DEFAULT 'instant',
+    min_volume_usd REAL NOT NULL DEFAULT 0,
+    max_uses INTEGER NOT NULL DEFAULT 25,
+    uses_count INTEGER NOT NULL DEFAULT 0,
+    active INTEGER NOT NULL DEFAULT 1,
+    note TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS bonus_claims (
+    id TEXT PRIMARY KEY,
+    code TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    wallet_address TEXT UNIQUE NOT NULL,
+    ip_hash TEXT UNIQUE NOT NULL,
+    amount_usd REAL NOT NULL DEFAULT 5.0,
+    status TEXT NOT NULL DEFAULT 'PENDING',
+    destination_address TEXT,
+    tx_hash TEXT,
+    created_at INTEGER NOT NULL,
+    paid_at INTEGER
+  );
 `);
 
 // Safe idempotent schema migrations for exact fee, gross PnL, and venue separation
@@ -584,4 +675,296 @@ export function getLeaderboard(limit = 25, mode = null) {
       };
     }),
   };
+}
+
+// ─── /king SPONSORED TEAM VAULT (Max 4 Active Slots · $5.10 Lighter Sub-Accounts · Withdrawals Blocked) ───
+
+const MAX_ACTIVE_KING_CODES = 4;
+
+function normalizeCode(raw, prefix = "KING") {
+  const cleaned = String(raw || "")
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9_-]/g, "")
+    .slice(0, 24);
+  if (cleaned.length >= 4) return cleaned;
+  return `${prefix}-${crypto.randomBytes(3).toString("hex").toUpperCase()}`;
+}
+
+function formatKingRowPublic(row) {
+  if (!row) return null;
+  return {
+    code: row.code,
+    slotNum: Number(row.slot_num),
+    label: row.label,
+    lighterAccountIndex: Number(row.lighter_account_index),
+    lighterApiKeyIndex: Number(row.lighter_api_key_index),
+    allocatedUsd: Number(row.allocated_usd),
+    claimed: Boolean(row.claimed_by_user_id),
+    claimedByUserId: row.claimed_by_user_id || null,
+    revoked: Boolean(row.revoked),
+    withdrawalsBlocked: true,
+    custody: "ADMIN_VAULT",
+    createdAt: Number(row.created_at),
+    claimedAt: row.claimed_at ? Number(row.claimed_at) : null,
+    lastUsedAt: row.last_used_at ? Number(row.last_used_at) : null,
+  };
+}
+
+export function listKingCodes() {
+  const rows = db.prepare("SELECT * FROM king_codes ORDER BY revoked ASC, slot_num ASC, created_at DESC").all();
+  return rows.map(formatKingRowPublic);
+}
+
+export function createKingCode({ code, label, lighterAccountIndex, lighterApiKeyIndex, apiPrivateKey, allocatedUsd = 5.1 }) {
+  const activeCount = Number(
+    db.prepare("SELECT COUNT(*) AS cnt FROM king_codes WHERE revoked = 0").get()?.cnt || 0
+  );
+  if (activeCount >= MAX_ACTIVE_KING_CODES) {
+    throw new Error(`Maximum ${MAX_ACTIVE_KING_CODES} active team codes reached. Revoke an existing slot first.`);
+  }
+
+  const accIdx = Number(lighterAccountIndex);
+  const keyIdx = Number(lighterApiKeyIndex);
+  const pk = String(apiPrivateKey || "").trim().replace(/^0x/i, "");
+  if (!Number.isInteger(accIdx) || accIdx <= 0) {
+    throw new Error("Valid Lighter Sub-Account Index (positive integer) required.");
+  }
+  if (!Number.isInteger(keyIdx) || keyIdx < 3 || keyIdx > 254) {
+    throw new Error("Only Trading-Only Lighter API Key indices (3–254) are allowed — withdrawals remain locked.");
+  }
+  if (!/^[a-fA-F0-9]{64,80}$/.test(pk)) {
+    throw new Error("Valid Lighter trading-only API private key (64–80 hex chars) required.");
+  }
+
+  const usedSlots = new Set(
+    db
+      .prepare("SELECT slot_num FROM king_codes WHERE revoked = 0")
+      .all()
+      .map((r) => Number(r.slot_num))
+  );
+  let slotNum = 1;
+  while (usedSlots.has(slotNum) && slotNum <= MAX_ACTIVE_KING_CODES) slotNum++;
+
+  const cleanCode = normalizeCode(code, "KING");
+  const exists = db.prepare("SELECT code FROM king_codes WHERE code = ?").get(cleanCode);
+  if (exists) throw new Error(`Code ${cleanCode} already exists. Choose another code.`);
+
+  const cleanLabel = String(label || `Team Slot #${slotNum}`).trim().slice(0, 32) || `Team Slot #${slotNum}`;
+  const cleanAlloc = Math.min(50, Math.max(1, Number(allocatedUsd || 5.1)));
+  const encryptedKey = encryptSecret(pk);
+  const now = Date.now();
+
+  db.prepare(
+    `INSERT INTO king_codes (
+      code, slot_num, label, lighter_account_index, lighter_api_key_index,
+      encrypted_api_key, allocated_usd, revoked, created_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?)`
+  ).run(cleanCode, slotNum, cleanLabel, accIdx, keyIdx, encryptedKey, cleanAlloc, now);
+
+  return formatKingRowPublic(db.prepare("SELECT * FROM king_codes WHERE code = ?").get(cleanCode));
+}
+
+export function revokeKingCode(code) {
+  const cleanCode = String(code || "").trim().toUpperCase();
+  const row = db.prepare("SELECT * FROM king_codes WHERE code = ?").get(cleanCode);
+  if (!row) throw new Error("King code not found.");
+  db.prepare("UPDATE king_codes SET revoked = 1, session_token = NULL WHERE code = ?").run(cleanCode);
+  return formatKingRowPublic(db.prepare("SELECT * FROM king_codes WHERE code = ?").get(cleanCode));
+}
+
+export function redeemKingCode(code, userId) {
+  const cleanCode = String(code || "").trim().toUpperCase();
+  if (!cleanCode) throw new Error("Enter an invite code.");
+  const row = db.prepare("SELECT * FROM king_codes WHERE code = ?").get(cleanCode);
+  if (!row || row.revoked) throw new Error("Invalid or revoked team access code.");
+
+  const cleanUser = String(userId || "").trim() || `anon_${crypto.randomBytes(4).toString("hex")}`;
+  if (row.claimed_by_user_id && row.claimed_by_user_id !== cleanUser) {
+    throw new Error("This team code has already been claimed by another session.");
+  }
+
+  const now = Date.now();
+  const token = row.session_token || `ks_${crypto.randomBytes(24).toString("hex")}`;
+  db.prepare(
+    `UPDATE king_codes
+     SET claimed_by_user_id = ?, session_token = ?, claimed_at = COALESCE(claimed_at, ?), last_used_at = ?
+     WHERE code = ?`
+  ).run(cleanUser, token, now, now, cleanCode);
+
+  const updated = db.prepare("SELECT * FROM king_codes WHERE code = ?").get(cleanCode);
+  return {
+    sessionToken: token,
+    slot: formatKingRowPublic(updated),
+  };
+}
+
+export function getKingCredentialsByToken(sessionToken) {
+  const cleanTok = String(sessionToken || "").trim();
+  if (!cleanTok) return null;
+  const row = db.prepare("SELECT * FROM king_codes WHERE session_token = ? AND revoked = 0").get(cleanTok);
+  if (!row) return null;
+  db.prepare("UPDATE king_codes SET last_used_at = ? WHERE code = ?").run(Date.now(), row.code);
+  return {
+    code: row.code,
+    slotNum: Number(row.slot_num),
+    label: row.label,
+    accountIndex: Number(row.lighter_account_index),
+    apiKeyIndex: Number(row.lighter_api_key_index),
+    apiPrivateKey: decryptSecret(row.encrypted_api_key),
+    allocatedUsd: Number(row.allocated_usd),
+    claimedByUserId: row.claimed_by_user_id,
+    withdrawalsBlocked: true,
+    custody: "ADMIN_VAULT",
+  };
+}
+
+// ─── /bonus USER-CUSTODY $5.00 ONBOARDING BONUS (Sybil-Locked per Wallet & IP) ───
+
+export function hashIpForSybil(ip) {
+  return crypto
+    .createHash("sha256")
+    .update(`snapperp-sybil-v6:${String(ip || "unknown")}`)
+    .digest("hex");
+}
+
+function formatBonusCodeRow(row) {
+  if (!row) return null;
+  return {
+    code: row.code,
+    amountUsd: Number(row.amount_usd),
+    mode: row.mode,
+    minVolumeUsd: Number(row.min_volume_usd || 0),
+    maxUses: Number(row.max_uses),
+    usesCount: Number(row.uses_count),
+    active: Boolean(row.active),
+    note: row.note || "",
+    createdAt: Number(row.created_at),
+  };
+}
+
+function formatBonusClaimRow(row) {
+  if (!row) return null;
+  return {
+    id: row.id,
+    code: row.code,
+    userId: row.user_id,
+    walletAddress: row.wallet_address,
+    amountUsd: Number(row.amount_usd),
+    status: row.status,
+    destinationAddress: row.destination_address || null,
+    txHash: row.tx_hash || null,
+    createdAt: Number(row.created_at),
+    paidAt: row.paid_at ? Number(row.paid_at) : null,
+  };
+}
+
+export function listBonusCodes() {
+  return db.prepare("SELECT * FROM bonus_codes ORDER BY active DESC, created_at DESC").all().map(formatBonusCodeRow);
+}
+
+export function listBonusClaims(limit = 50) {
+  return db
+    .prepare("SELECT * FROM bonus_claims ORDER BY created_at DESC LIMIT ?")
+    .all(Math.min(200, Math.max(1, Number(limit) || 50)))
+    .map(formatBonusClaimRow);
+}
+
+export function getBonusClaimByWallet(walletAddress) {
+  const clean = String(walletAddress || "").trim().toLowerCase();
+  if (!/^0x[a-f0-9]{40}$/.test(clean)) return null;
+  const row = db.prepare("SELECT * FROM bonus_claims WHERE wallet_address = ?").get(clean);
+  return formatBonusClaimRow(row);
+}
+
+export function createBonusCode({ code, amountUsd = 5.0, mode = "instant", minVolumeUsd = 0, maxUses = 25, note = "" }) {
+  const cleanCode = normalizeCode(code, "BONUS");
+  const exists = db.prepare("SELECT code FROM bonus_codes WHERE code = ?").get(cleanCode);
+  if (exists) throw new Error(`Bonus code ${cleanCode} already exists.`);
+  const cleanAmt = Math.min(25, Math.max(1, Number(amountUsd || 5.0)));
+  const cleanMode = mode === "volume_gate" ? "volume_gate" : "instant";
+  const cleanMinVol = cleanMode === "volume_gate" ? Math.max(10, Number(minVolumeUsd || 50)) : 0;
+  const cleanMaxUses = Math.min(500, Math.max(1, Math.round(Number(maxUses || 25))));
+  const cleanNote = String(note || "").trim().slice(0, 80);
+
+  db.prepare(
+    `INSERT INTO bonus_codes (code, amount_usd, mode, min_volume_usd, max_uses, uses_count, active, note, created_at)
+     VALUES (?, ?, ?, ?, ?, 0, 1, ?, ?)`
+  ).run(cleanCode, cleanAmt, cleanMode, cleanMinVol, cleanMaxUses, cleanNote, Date.now());
+
+  return formatBonusCodeRow(db.prepare("SELECT * FROM bonus_codes WHERE code = ?").get(cleanCode));
+}
+
+export function toggleBonusCode(code, active) {
+  const cleanCode = String(code || "").trim().toUpperCase();
+  const row = db.prepare("SELECT * FROM bonus_codes WHERE code = ?").get(cleanCode);
+  if (!row) throw new Error("Bonus code not found.");
+  db.prepare("UPDATE bonus_codes SET active = ? WHERE code = ?").run(active ? 1 : 0, cleanCode);
+  return formatBonusCodeRow(db.prepare("SELECT * FROM bonus_codes WHERE code = ?").get(cleanCode));
+}
+
+export function claimBonusCode({ code, walletAddress, userId, ip }) {
+  const cleanCode = String(code || "").trim().toUpperCase();
+  const cleanWallet = String(walletAddress || "").trim().toLowerCase();
+  if (!/^0x[a-f0-9]{40}$/.test(cleanWallet)) {
+    throw new Error("Connect your own wallet first so the $5.00 bonus goes directly to your custody.");
+  }
+
+  const codeRow = db.prepare("SELECT * FROM bonus_codes WHERE code = ?").get(cleanCode);
+  if (!codeRow || !codeRow.active) {
+    throw new Error("Invalid or inactive bonus code.");
+  }
+  if (Number(codeRow.uses_count) >= Number(codeRow.max_uses)) {
+    throw new Error("This bonus campaign has reached its maximum redemptions.");
+  }
+
+  // Sybil Guard 1: 1 bonus claim per wallet forever
+  const existingWallet = db.prepare("SELECT * FROM bonus_claims WHERE wallet_address = ?").get(cleanWallet);
+  if (existingWallet) {
+    throw new Error(`This wallet already claimed a bonus (${existingWallet.status}).`);
+  }
+
+  // Sybil Guard 2: 1 bonus claim per hashed IP
+  const ipHash = hashIpForSybil(ip);
+  const existingIp = db.prepare("SELECT * FROM bonus_claims WHERE ip_hash = ?").get(ipHash);
+  if (existingIp) {
+    throw new Error("A bonus has already been claimed from this network. One onboarding bonus per person.");
+  }
+
+  // Optional volume gate check
+  const effectiveUserId = String(userId || `wallet:${cleanWallet}`);
+  if (codeRow.mode === "volume_gate" && Number(codeRow.min_volume_usd) > 0) {
+    const volRow = db
+      .prepare("SELECT COALESCE(SUM(notional_usd), 0) AS vol FROM snaps WHERE user_id = ? AND mode = 'LIVE'")
+      .get(effectiveUserId);
+    const liveVol = Number(volRow?.vol || 0);
+    if (liveVol < Number(codeRow.min_volume_usd)) {
+      throw new Error(
+        `Trade $${(Number(codeRow.min_volume_usd) - liveVol).toFixed(0)} more live volume to unlock this $${Number(codeRow.amount_usd).toFixed(2)} bonus (current: $${liveVol.toFixed(0)} / $${Number(codeRow.min_volume_usd).toFixed(0)}).`
+      );
+    }
+  }
+
+  const claimId = `BC-${Date.now().toString(36).toUpperCase()}${crypto.randomBytes(2).toString("hex").toUpperCase()}`;
+  const now = Date.now();
+  db.prepare(
+    `INSERT INTO bonus_claims (id, code, user_id, wallet_address, ip_hash, amount_usd, status, destination_address, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, 'PENDING', ?, ?)`
+  ).run(claimId, cleanCode, effectiveUserId, cleanWallet, ipHash, Number(codeRow.amount_usd), cleanWallet, now);
+
+  db.prepare("UPDATE bonus_codes SET uses_count = uses_count + 1 WHERE code = ?").run(cleanCode);
+
+  return formatBonusClaimRow(db.prepare("SELECT * FROM bonus_claims WHERE id = ?").get(claimId));
+}
+
+export function markBonusClaimPaid(claimId, { txHash, destinationAddress = null, status = "PAID" }) {
+  const row = db.prepare("SELECT * FROM bonus_claims WHERE id = ?").get(claimId);
+  if (!row) throw new Error("Bonus claim not found.");
+  const cleanStatus = ["PAID", "PENDING", "REJECTED"].includes(status) ? status : "PAID";
+  db.prepare(
+    `UPDATE bonus_claims
+     SET status = ?, tx_hash = COALESCE(?, tx_hash), destination_address = COALESCE(?, destination_address), paid_at = CASE WHEN ? = 'PAID' THEN ? ELSE paid_at END
+     WHERE id = ?`
+  ).run(cleanStatus, txHash || null, destinationAddress || null, cleanStatus, Date.now(), claimId);
+  return formatBonusClaimRow(db.prepare("SELECT * FROM bonus_claims WHERE id = ?").get(claimId));
 }

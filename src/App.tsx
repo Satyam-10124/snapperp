@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import confetti from "canvas-confetti";
 import { Toaster, toast } from "sonner";
-import { Volume2, VolumeX, Moon, Sun } from "lucide-react";
+import { Volume2, VolumeX, Moon, Sun, KeyRound, Gift, Lock } from "lucide-react";
 import type { Address } from "viem";
 import { applyTheme, initialTheme, type Theme } from "./lib/theme";
 import {
@@ -90,13 +90,41 @@ import CandleChart from "./components/CandleChart";
 import TradingTablesView from "./components/TradingTablesView";
 import WalletConnectModal from "./components/WalletConnectModal";
 import PrivySyncBridge, { type PrivyBridgeControls } from "./components/PrivySyncBridge";
+import KingBonusView from "./components/KingBonusView";
+import {
+  closeKingSponsoredPosition,
+  executeKingSponsoredScalp,
+  fetchKingSponsoredAccount,
+  loadSavedKingSession,
+  ratchetKingSponsoredBe,
+  saveKingSession,
+  type ActiveKingSession,
+} from "./lib/king-bonus";
 
 const CONFETTI_COLORS = ["#3DDC97", "#FFE45C", "#97FCE4", "#FF7A7A", "#E4DBFF"];
 const HAS_PRIVY = Boolean(import.meta.env.VITE_PRIVY_APP_ID);
 
 export function App() {
-  const [tab, setTab] = useState<AppTab>("cards");
+  const initialRoute = useMemo<"king" | "bonus" | null>(() => {
+    if (typeof window === "undefined") return null;
+    const p = window.location.pathname.toLowerCase().replace(/\/+$/, "");
+    if (p === "/king") return "king";
+    if (p === "/bonus") return "bonus";
+    return null;
+  }, []);
+
+  const [tab, setTab] = useState<AppTab>(() => (initialRoute ? "access" : "cards"));
+  const [accessSection, setAccessSection] = useState<"king" | "bonus">(
+    () => initialRoute || "king"
+  );
+  const [kingSession, setKingSession] = useState<ActiveKingSession | null>(() =>
+    loadSavedKingSession()
+  );
+  const [kingAccount, setKingAccount] = useState<LiveLighterAccountState | null>(null);
+  const isSponsored = Boolean(kingSession);
+
   const [mode, setMode] = useState<"PAPER" | "LIVE">(() => {
+    if (loadSavedKingSession()) return "LIVE";
     try {
       return localStorage.getItem("snapperp_mode_v1") === "LIVE" ? "LIVE" : "PAPER";
     } catch {
@@ -220,6 +248,40 @@ export function App() {
   useEffect(() => {
     setLighterCreds(loadLighterCreds(walletAddress));
   }, [walletAddress]);
+
+  const refreshKingAccount = useCallback(async (sessionToken: string) => {
+    try {
+      const res = await fetchKingSponsoredAccount(sessionToken);
+      if (!res) {
+        saveKingSession(null);
+        setKingSession(null);
+        setKingAccount(null);
+        toast("Sponsored team session expired or was revoked.");
+        return;
+      }
+      setKingAccount(res.account);
+    } catch {
+      // transient network hiccup
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!kingSession?.sessionToken) {
+      setKingAccount(null);
+      return;
+    }
+    setMode("LIVE");
+    setLiveVenue("lighter");
+    void refreshKingAccount(kingSession.sessionToken);
+    const id = window.setInterval(() => void refreshKingAccount(kingSession.sessionToken), 8000);
+    return () => window.clearInterval(id);
+  }, [kingSession?.sessionToken, refreshKingAccount]);
+
+  const openAccessView = useCallback((sec: "king" | "bonus") => {
+    setAccessSection(sec);
+    setTab("access");
+    window.history.replaceState({}, "", sec === "king" ? "/king" : "/bonus");
+  }, []);
 
   const applySession = useCallback((sess: SessionPayload | null) => {
     if (!sess) return;
@@ -474,7 +536,7 @@ export function App() {
               if (r) {
                 applySession(r.session);
                 playSfx("ratchet", sfxOn);
-                toast.success(`${pos.symbol} (Practice) auto-ratcheted to BE+ 🔒`);
+                toast.success(`${pos.symbol} (Practice) auto-ratcheted to BE+`);
               }
             })
             .finally(() => autoClosingIdsRef.current.delete(pos.id));
@@ -495,7 +557,7 @@ export function App() {
                 if (r.snap.pnlUsd > 0) {
                   playSfx("win", sfxOn);
                   confetti({ particleCount: 90, spread: 80, origin: { y: 0.7 }, colors: CONFETTI_COLORS });
-                  toast.success(`${pos.symbol} (Practice) hit target! ${fmtPnl(r.snap.pnlUsd)} 🧸`);
+                  toast.success(`${pos.symbol} (Practice) hit target! ${fmtPnl(r.snap.pnlUsd)}`);
                   setSelectedReceiptId(r.snap.id);
                   setTab("wins");
                 } else {
@@ -670,7 +732,7 @@ export function App() {
       playSfx("win", sfxOn);
       confetti({ particleCount: 75, spread: 75, origin: { y: 0.7 }, colors: CONFETTI_COLORS });
       toast.success(
-        `⚡ Lighter 0.00%-Fee 1-Tap ARMED (Key #${creds.apiKeyIndex})! Zero maker & taker fees forever.`
+        `Lighter 0.00%-Fee 1-Tap ARMED (Key #${creds.apiKeyIndex})! Zero maker & taker fees forever.`
       );
       await refreshAccountAndChains(walletAddress);
     } catch (e: unknown) {
@@ -766,7 +828,7 @@ export function App() {
       playSfx("win", sfxOn);
       toast.success(
         isNewAccount
-          ? `✨ Sent $${amountUsd} via Lighter CCTP ($0 fee)! Auto-creating your free Lighter L2 account (~1–3 min) · auto-checking balance…`
+          ? `Sent $${amountUsd} via Lighter CCTP ($0 fee)! Auto-creating your free Lighter L2 account (~1–3 min) · auto-checking balance…`
           : `Deposited $${amountUsd} → ${destination === "lighter" ? "Lighter" : "Hyperliquid"} (~$${feeUsd} fee) · tx ${txHash.slice(0, 8)}…`
       );
       setTimeout(() => refreshAccountAndChains(walletAddress), 5000);
@@ -788,7 +850,7 @@ export function App() {
               playSfx("win", sfxOn);
               confetti({ particleCount: 80, spread: 75, origin: { y: 0.65 }, colors: CONFETTI_COLORS });
               toast.success(
-                `🎉 $${acc.available.toFixed(2)} arrived on your new Lighter #${acc.accountIndex} account! Tap Enable 0% to trade fee-free!`
+                `$${acc.available.toFixed(2)} arrived on your new Lighter #${acc.accountIndex} account! Tap Enable 0% to trade fee-free!`
               );
             }
           } catch {
@@ -888,9 +950,41 @@ export function App() {
         return;
       }
 
+      // SPONSORED TEAM DESK (/king — Server-Side Trading-Only Sub-Account, Withdrawals Locked)
+      if (isSponsored && kingSession) {
+        const ltFill = await executeKingSponsoredScalp(kingSession.sessionToken, plan);
+        if (activeUser) {
+          const actualNotional = Number((ltFill.filledSz * ltFill.avgPx).toFixed(2));
+          const res = await createDbSnap(activeUser.id, {
+            symbol: plan.market.symbol,
+            side: plan.market.side,
+            mode: "LIVE",
+            venue: "lighter",
+            size: ltFill.filledSz,
+            notionalUsd: actualNotional || plan.notionalUsd,
+            entryPx: ltFill.avgPx,
+            slPx: plan.slPx,
+            tpPx: plan.tpPx,
+            beTriggerPx: plan.beTriggerPx,
+            riskUsd: plan.riskUsd,
+            vibeTag: `Sponsored ${kingSession.slot.code}`,
+            txHash: ltFill.entryTx.slice(0, 100),
+          });
+          if (res) applySession(res.session);
+        }
+        playSfx("snap", sfxOn);
+        confetti({ particleCount: 90, spread: 80, origin: { y: 0.75 }, colors: CONFETTI_COLORS });
+        toast.success(
+          `Sponsored ${plan.market.side} ${plan.market.symbol} filled @ $${ltFill.avgPx} (0% Fee).`
+        );
+        await Promise.all([refreshKingAccount(kingSession.sessionToken), refreshGlobalTables("LIVE")]);
+        setTab("live");
+        return;
+      }
+
       // REAL MONEY MODE — STRICTLY SEPARATED FROM PRACTICE!
       if (!walletAddress) {
-        toast("Login with Privy or connect your wallet to trade real USDC!");
+        toast("Login or connect your wallet to trade live USDC.");
         setConnectModalOpen(true);
         return;
       }
@@ -928,7 +1022,7 @@ export function App() {
         setTab("live");
       } else {
         if (plan.market.hlAssetIndex < 0) {
-          toast(`${plan.market.symbol} is not listed on Hyperliquid — switch venue to ⚡ Lighter!`);
+          toast(`${plan.market.symbol} is not listed on Hyperliquid — switch venue to Lighter!`);
           return;
         }
         if (!walletClient) {
@@ -988,7 +1082,7 @@ export function App() {
     if (r) {
       applySession(r.session);
       playSfx("ratchet", sfxOn);
-      toast.success("Stop ratcheted to Breakeven+ 🔒");
+      toast.success("Stop ratcheted to Breakeven+");
     }
   }
 
@@ -1000,7 +1094,7 @@ export function App() {
       if (r.snap.pnlUsd > 0) {
         playSfx("win", sfxOn);
         confetti({ particleCount: 95, spread: 82, origin: { y: 0.7 }, colors: CONFETTI_COLORS });
-        toast.success(`Practice banked ${fmtPnl(r.snap.pnlUsd)}! 🧸`);
+        toast.success(`Practice banked ${fmtPnl(r.snap.pnlUsd)}!`);
         setSharedSnap(null);
         setSelectedReceiptId(r.snap.id);
         setTab("wins");
@@ -1017,7 +1111,7 @@ export function App() {
     try {
       await ratchetRealStopToBreakeven(walletClient, walletAddress, pos, pxDecimalsMap[pos.coin] ?? 2);
       playSfx("ratchet", sfxOn);
-      toast.success(`${pos.coin} HL stop ratcheted to Breakeven+ 🔒`);
+      toast.success(`${pos.coin} HL stop ratcheted to Breakeven+`);
       await refreshAccountAndChains(walletAddress);
     } catch (e: unknown) {
       toast.error((e as Error)?.message || "Failed to update L1 stop");
@@ -1077,8 +1171,31 @@ export function App() {
   }
 
   async function handleLockLighterBe(pos: LiveLighterPosition) {
+    if (isSponsored && kingSession) {
+      setBusyAction(`lt-be-${pos.symbol}`);
+      try {
+        const matching = openSnaps.find(
+          (s) => s.mode === "LIVE" && s.venue === "lighter" && s.symbol === pos.symbol
+        );
+        const tpPx =
+          matching?.tpPx || (pos.side === "LONG" ? pos.avgEntry * 1.016 : pos.avgEntry * 0.984);
+        const res = await ratchetKingSponsoredBe(kingSession.sessionToken, pos, tpPx);
+        if (matching) {
+          const updated = await lockDbSnapBe(matching.id, res.newSlPx);
+          if (updated) applySession(updated.session);
+        }
+        playSfx("ratchet", sfxOn);
+        toast.success(`Sponsored ${pos.symbol} stop moved to Breakeven+ ($${res.newSlPx}).`);
+        await refreshKingAccount(kingSession.sessionToken);
+      } catch (e: unknown) {
+        toast.error((e as Error)?.message || "Sponsored BE+ ratchet failed");
+      } finally {
+        setBusyAction(null);
+      }
+      return;
+    }
     if (!lighterCreds || !walletAddress) {
-      toast("Connect your Lighter API key in Wallet & Funds first!");
+      toast("Enable your Lighter 0% trading key in Wallet first.");
       setTab("wallet");
       return;
     }
@@ -1095,7 +1212,7 @@ export function App() {
         if (updated) applySession(updated.session);
       }
       playSfx("ratchet", sfxOn);
-      toast.success(`Lighter ${pos.symbol} OCO ratcheted to BE+ ($${res.newSlPx}) 🔒`);
+      toast.success(`Lighter ${pos.symbol} OCO ratcheted to Breakeven+ ($${res.newSlPx}).`);
       await refreshAccountAndChains(walletAddress);
     } catch (e: unknown) {
       toast.error((e as Error)?.message || "Lighter BE+ ratchet failed");
@@ -1105,8 +1222,45 @@ export function App() {
   }
 
   async function handleCloseLighter(pos: LiveLighterPosition) {
+    if (isSponsored && kingSession) {
+      setBusyAction(`lt-close-${pos.symbol}`);
+      try {
+        const { exitPx } = await closeKingSponsoredPosition(kingSession.sessionToken, pos);
+        const pnlUsd = Number(
+          ((pos.side === "LONG" ? exitPx - pos.avgEntry : pos.avgEntry - exitPx) * pos.size).toFixed(4)
+        );
+        const matching = openSnaps.find(
+          (s) => s.mode === "LIVE" && s.venue === "lighter" && s.symbol === pos.symbol
+        );
+        if (matching) {
+          const closed = await closeDbSnap(matching.id, exitPx, "MANUAL", {
+            entryPxOverride: pos.avgEntry,
+            grossPnlUsd: pnlUsd,
+            feeUsd: 0,
+            pnlUsdOverride: pnlUsd,
+          });
+          if (closed) {
+            applySession(closed.session);
+            setSharedSnap(null);
+            setSelectedReceiptId(closed.snap.id);
+          }
+        }
+        playSfx(pnlUsd > 0 ? "win" : "loss", sfxOn);
+        if (pnlUsd > 0) {
+          confetti({ particleCount: 95, spread: 82, origin: { y: 0.7 }, colors: CONFETTI_COLORS });
+          setTab("wins");
+        }
+        toast.success(`Closed Sponsored ${pos.symbol} @ $${exitPx.toFixed(2)} · ${fmtPnl(pnlUsd)}.`);
+        await Promise.all([refreshKingAccount(kingSession.sessionToken), refreshGlobalTables("LIVE")]);
+      } catch (e: unknown) {
+        toast.error((e as Error)?.message || "Sponsored close failed");
+      } finally {
+        setBusyAction(null);
+      }
+      return;
+    }
     if (!lighterCreds || !walletAddress) {
-      toast("Connect your Lighter API key in Wallet & Funds first!");
+      toast("Enable your Lighter 0% trading key in Wallet first.");
       setTab("wallet");
       return;
     }
@@ -1137,7 +1291,7 @@ export function App() {
         confetti({ particleCount: 95, spread: 82, origin: { y: 0.7 }, colors: CONFETTI_COLORS });
         setTab("wins");
       }
-      toast.success(`Closed Lighter ${pos.symbol} (0% Fee!) @ $${exitPx.toFixed(2)} · ${fmtPnl(pnlUsd)}`);
+      toast.success(`Closed Lighter ${pos.symbol} (0% Fee) @ $${exitPx.toFixed(2)} · ${fmtPnl(pnlUsd)}.`);
       await Promise.all([refreshAccountAndChains(walletAddress), refreshGlobalTables("LIVE")]);
     } catch (e: unknown) {
       toast.error((e as Error)?.message || "Lighter close failed");
@@ -1146,20 +1300,25 @@ export function App() {
     }
   }
 
+  const effectiveLighterAccount = isSponsored ? kingAccount : lighterAccount;
   const paperOpens = openSnaps.filter((s) => s.mode === "PAPER");
-  const liveLtOpens = (lighterAccount?.positions || []).filter((p) => p.size > 0);
+  const liveLtOpens = (effectiveLighterAccount?.positions || []).filter((p) => p.size > 0);
   const liveCount =
-    mode === "PAPER" ? paperOpens.length : (hlAccount?.positions.length || 0) + liveLtOpens.length;
+    mode === "PAPER"
+      ? paperOpens.length
+      : (isSponsored ? 0 : hlAccount?.positions.length || 0) + liveLtOpens.length;
   const winsCount = closedSnaps.filter((t) => t.mode === mode && t.pnlUsd > 0).length;
 
-  const activeVenueFreeUsd =
-    liveVenue === "lighter"
+  const activeVenueFreeUsd = isSponsored
+    ? kingAccount?.available ?? kingSession?.slot.allocatedUsd ?? 5.1
+    : liveVenue === "lighter"
       ? lighterAccount?.available ?? chainBalances?.lighterAvailable ?? 0
       : hlAccount?.accountValue ?? 0;
 
-  const totalRealEquityUsd =
-    (hlAccount?.accountValue ?? 0) +
-    (lighterAccount?.collateral ?? chainBalances?.lighterCollateral ?? 0);
+  const totalRealEquityUsd = isSponsored
+    ? kingAccount?.collateral ?? kingSession?.slot.allocatedUsd ?? 5.1
+    : (hlAccount?.accountValue ?? 0) +
+      (lighterAccount?.collateral ?? chainBalances?.lighterCollateral ?? 0);
 
   const activeMarket = useMemo(() => {
     const found = markets.find((m) => m.symbol === selectedSymbol) || markets[0] || null;
@@ -1208,7 +1367,7 @@ export function App() {
           ratchetRealStopToBreakeven(walletClient, walletAddress, pos, pxDec)
             .then(() => {
               playSfx("win", sfxOn);
-              toast.success(`🛡️ Auto-Guard locked BE+ on HL ${pos.coin}! Trade is now risk-free!`);
+              toast.success(`Auto-Guard locked BE+ on HL ${pos.coin}! Trade is now risk-free!`);
               void refreshAccountAndChains(walletAddress);
             })
             .catch(() => {
@@ -1240,7 +1399,7 @@ export function App() {
           ratchetRealLighterBe(lighterCreds, pos, tpPx)
             .then(({ newSlPx }) => {
               playSfx("win", sfxOn);
-              toast.success(`🛡️ Auto-Guard locked Lighter BE+ ($${newSlPx}) on ${pos.symbol}!`);
+              toast.success(`Auto-Guard locked Lighter BE+ ($${newSlPx}) on ${pos.symbol}!`);
               void refreshAccountAndChains(walletAddress);
             })
             .catch(() => {
@@ -1293,36 +1452,53 @@ export function App() {
         />
       )}
 
-      {/* UNMISTAKABLE TOP MODE ISOLATION RIBBON (1-line crisp on phones & desktop!) */}
+      {/* TOP MODE ISOLATION RIBBON */}
       <div
         className={`w-full border-b-[2.5px] border-ink px-3 py-1.5 text-[11px] sm:text-[11.5px] font-black flex items-center justify-between sm:justify-center gap-2 ${
           isLiveMode ? "bg-ink text-white" : "bg-lemon text-ink"
         }`}
       >
         <span className="inline-flex items-center gap-1.5 truncate">
-          {isLiveMode ? (
+          {isSponsored && kingSession ? (
+            <>
+              <Lock className="w-3.5 h-3.5 text-lemon shrink-0" />
+              <span className="truncate">
+                SPONSORED TEAM DESK · {kingSession.slot.label} · ${totalRealEquityUsd.toFixed(2)}
+                <span className="hidden sm:inline"> (Lighter 0% Fee · Withdrawals Locked)</span>
+              </span>
+            </>
+          ) : isLiveMode ? (
             <>
               <span className="w-2 h-2 rounded-full bg-long animate-pulse shrink-0" />
               <span className="truncate">
-                REAL DESK · ${totalRealEquityUsd.toFixed(2)}
-                <span className="hidden sm:inline"> (0% Fee Lighter + HL)</span>
+                LIVE DESK · ${totalRealEquityUsd.toFixed(2)}
+                <span className="hidden sm:inline"> (0% Fee Lighter + Hyperliquid)</span>
               </span>
             </>
           ) : (
             <span className="truncate">
-              🎮 PRACTICE · ${(dbUser?.paperCash ?? 1000).toFixed(0)} PLAY
-              <span className="hidden sm:inline"> MONEY · ZERO RISK</span>
+              PRACTICE ARENA · ${(dbUser?.paperCash ?? 1000).toFixed(0)} SIMULATED
+              <span className="hidden sm:inline"> · ZERO RISK</span>
             </span>
           )}
         </span>
-        <button
-          onClick={() => setMode(isLiveMode ? "PAPER" : "LIVE")}
-          className={`shrink-0 px-2.5 py-0.5 rounded-full border-2 border-ink text-[10.5px] font-black press ${
-            isLiveMode ? "bg-lemon text-ink" : "bg-ink text-long"
-          }`}
-        >
-          {isLiveMode ? "Practice" : "Real USDC →"}
-        </button>
+        {isSponsored ? (
+          <button
+            onClick={() => openAccessView("king")}
+            className="shrink-0 px-2.5 py-0.5 rounded-full border-2 border-ink text-[10.5px] font-black press bg-lemon text-ink"
+          >
+            Slot #{kingSession?.slot.slotNum}
+          </button>
+        ) : (
+          <button
+            onClick={() => setMode(isLiveMode ? "PAPER" : "LIVE")}
+            className={`shrink-0 px-2.5 py-0.5 rounded-full border-2 border-ink text-[10.5px] font-black press ${
+              isLiveMode ? "bg-lemon text-ink" : "bg-ink text-long"
+            }`}
+          >
+            {isLiveMode ? "Practice" : "Live USDC →"}
+          </button>
+        )}
       </div>
 
       <div className="mx-auto w-full max-w-[440px] lg:max-w-[1220px] min-h-full relative overflow-x-clip lg:px-6 lg:pb-10">
@@ -1335,7 +1511,10 @@ export function App() {
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2.5">
               <button
-                onClick={() => setTab("cards")}
+                onClick={() => {
+                  setTab("cards");
+                  if (window.location.pathname !== "/") window.history.replaceState({}, "", "/");
+                }}
                 className="bg-transparent border-0 p-0 active:scale-95 transition-transform"
                 aria-label="Home"
               >
@@ -1346,16 +1525,22 @@ export function App() {
                   SnapPerp
                   <span
                     className={`hidden sm:inline-block text-[10px] font-black px-2 py-0.5 rounded-full border-2 border-ink ${
-                      isLiveMode ? "bg-long text-ink" : "bg-lilac text-ink"
+                      isSponsored
+                        ? "bg-lemon text-ink"
+                        : isLiveMode
+                          ? "bg-long text-ink"
+                          : "bg-lilac text-ink"
                     }`}
                   >
-                    {isLiveMode ? "REAL DESK" : "PRACTICE"}
+                    {isSponsored ? "SPONSORED" : isLiveMode ? "LIVE DESK" : "PRACTICE"}
                   </span>
                 </div>
                 <div className="text-[11.5px] text-muted font-extrabold mt-0.5">
-                  {isLiveMode
-                    ? `${dbUser?.handle || "Trader"} · LT $${(lighterAccount?.collateral ?? 0).toFixed(2)} · HL $${(hlAccount?.accountValue ?? 0).toFixed(2)}`
-                    : `${dbUser?.handle || "Cub"} · $${(dbUser?.paperCash ?? 1000).toFixed(0)} play USDC`}
+                  {isSponsored
+                    ? `${kingSession?.slot.label || "Team Slot"} · Lighter $${(kingAccount?.collateral ?? kingSession?.slot.allocatedUsd ?? 5.1).toFixed(2)} · 0% Fee`
+                    : isLiveMode
+                      ? `${dbUser?.handle || "Trader"} · LT $${(lighterAccount?.collateral ?? 0).toFixed(2)} · HL $${(hlAccount?.accountValue ?? 0).toFixed(2)}`
+                      : `${dbUser?.handle || "Trader"} · $${(dbUser?.paperCash ?? 1000).toFixed(0)} play USDC`}
                 </div>
               </div>
             </div>
@@ -1366,12 +1551,19 @@ export function App() {
                 { id: "cards" as const, label: isLiveMode ? "Trade" : "Practice" },
                 { id: "live" as const, label: liveCount > 0 ? `Open (${liveCount})` : "Open" },
                 { id: "wins" as const, label: "History" },
-                { id: "wallet" as const, label: isLiveMode ? "Wallet & 0% Key" : "Challenge" },
+                { id: "wallet" as const, label: isLiveMode ? "Wallet" : "Account" },
+                { id: "access" as const, label: "Bonus & Vault" },
               ].map((t) => (
                 <button
                   key={t.id}
-                  onClick={() => setTab(t.id)}
-                  className={`px-4 py-1.5 rounded-full font-display font-bold text-sm transition-colors ${
+                  onClick={() => {
+                    if (t.id === "access") openAccessView(accessSection);
+                    else {
+                      setTab(t.id);
+                      if (window.location.pathname !== "/") window.history.replaceState({}, "", "/");
+                    }
+                  }}
+                  className={`px-3.5 py-1.5 rounded-full font-display font-bold text-sm transition-colors ${
                     tab === t.id
                       ? isLiveMode
                         ? "bg-long text-ink border-2 border-ink"
@@ -1391,7 +1583,7 @@ export function App() {
                   setTheme(next);
                   applyTheme(next, true);
                 }}
-                title={theme === "dark" ? "Switch to Day Mode" : "Switch to Night-Sky Dark Mode"}
+                title={theme === "dark" ? "Switch to Day Mode" : "Switch to Dark Mode"}
                 className="w-9 h-9 rounded-full bg-white text-ink sticker-sm press flex items-center justify-center"
               >
                 {theme === "dark" ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
@@ -1414,17 +1606,17 @@ export function App() {
                 {walletSession?.walletName ? `${walletSession.walletName} · ` : ""}
                 {shortAddr(walletAddress)}
               </button>
-            ) : (
+            ) : !isSponsored ? (
               <button
                 onClick={() => setConnectModalOpen(true)}
                 disabled={busyAction === "connect"}
                 className="chip bg-lemon press"
               >
-                ⚡ 1-Tap Login
+                Connect / Login
               </button>
-            )}
+            ) : null}
 
-            {isLiveMode && (
+            {isLiveMode && !isSponsored && (
               <div className="inline-flex items-center gap-1 bg-white p-0.5 rounded-full border-2 border-ink shrink-0">
                 <button
                   onClick={() => {
@@ -1435,7 +1627,7 @@ export function App() {
                     liveVenue === "hyperliquid" ? "bg-aqua text-ink border border-ink" : "text-muted"
                   }`}
                 >
-                  💧 HL ${(hlAccount?.accountValue ?? 0).toFixed(2)}
+                  HL ${(hlAccount?.accountValue ?? 0).toFixed(2)}
                 </button>
                 <button
                   onClick={() => {
@@ -1446,10 +1638,28 @@ export function App() {
                     liveVenue === "lighter" ? "bg-long-tint text-long-ink border border-ink" : "text-muted"
                   }`}
                 >
-                  ⚡ Lighter 0% · ${(lighterAccount?.collateral ?? 0).toFixed(2)}
+                  Lighter 0% · ${(lighterAccount?.collateral ?? 0).toFixed(2)}
                 </button>
               </div>
             )}
+
+            <button
+              onClick={() => openAccessView("bonus")}
+              className={`chip press inline-flex items-center gap-1 ${
+                tab === "access" ? "bg-long text-ink" : "bg-white text-ink"
+              }`}
+            >
+              <Gift className="w-3 h-3" /> $5 Bonus
+            </button>
+
+            <button
+              onClick={() => openAccessView("king")}
+              className={`chip press inline-flex items-center gap-1 ${
+                isSponsored ? "bg-ink text-lemon" : "bg-white text-muted"
+              }`}
+            >
+              <KeyRound className="w-3 h-3" /> {isSponsored ? `Slot #${kingSession?.slot.slotNum}` : "Team"}
+            </button>
 
             <button onClick={() => setTab("wallet")} className="chip bg-white ml-auto press">
               {(dbUser?.xp ?? 120).toLocaleString()} XP
@@ -1463,12 +1673,11 @@ export function App() {
             {(tab === "cards" || tab === "tables") && (
               <>
                 <div className={tab === "tables" ? "hidden lg:block" : "block"}>
-                  {/* ALWAYS-VISIBLE MOBILE TRADINGVIEW CHART right above the Swipe Card (zero drag conflict!) */}
                   {activeMarket && activeChartPlan && (
                     <div className="lg:hidden px-4 sm:px-5 pt-1.5">
                       <div className="flex items-center justify-between mb-1">
                         <span className="text-[11px] font-black text-muted">
-                          📈 Live TradingView · {activeMarket.symbol}
+                          Live Chart · {activeMarket.symbol}-PERP
                         </span>
                         <button
                           type="button"
@@ -1501,9 +1710,11 @@ export function App() {
                     mids={mids}
                     loading={loadingWalls}
                     mode={mode}
-                    liveVenue={liveVenue}
-                    lighterAvailable={lighterAccount?.available ?? chainBalances?.lighterAvailable ?? 0}
-                    hasLighterKey={Boolean(lighterCreds)}
+                    isSponsored={isSponsored}
+                    sponsoredLabel={kingSession?.slot.label}
+                    liveVenue={isSponsored ? "lighter" : liveVenue}
+                    lighterAvailable={effectiveLighterAccount?.available ?? chainBalances?.lighterAvailable ?? 0}
+                    hasLighterKey={isSponsored || Boolean(lighterCreds)}
                     onActivateLighterOneTap={handleActivateLighterOneTap}
                     liveAccountValue={activeVenueFreeUsd}
                     riskUsd={riskUsd}
@@ -1555,8 +1766,8 @@ export function App() {
               <LiveGuardView
                 mode={mode}
                 paperPositions={paperOpens}
-                hlAccount={hlAccount}
-                lighterAccount={lighterAccount}
+                hlAccount={isSponsored ? null : hlAccount}
+                lighterAccount={effectiveLighterAccount}
                 mids={mids}
                 pxDecimalsMap={pxDecimalsMap}
                 busyAction={busyAction}
@@ -1571,7 +1782,7 @@ export function App() {
                     }
                     toast(
                       next
-                        ? "🛡️ Auto-Guard BE+ ON — locks Breakeven+ automatically at +0.95R!"
+                        ? "Auto-Guard BE+ ON — locks Breakeven+ automatically at +0.95R."
                         : "Auto-Guard BE+ paused — manual Lock BE+ still available."
                     );
                     return next;
@@ -1585,6 +1796,33 @@ export function App() {
                 onCloseLighter={handleCloseLighter}
                 onFindWall={() => setTab("cards")}
                 onOpenWins={() => setTab("wins")}
+              />
+            )}
+
+            {tab === "access" && (
+              <KingBonusView
+                initialSection={accessSection}
+                userId={dbUser?.id || getOrCreateGuestId()}
+                walletAddress={walletAddress}
+                kingSession={kingSession}
+                kingAccount={kingAccount}
+                onOpenConnectModal={() => setConnectModalOpen(true)}
+                onKingActivated={(session, account) => {
+                  setKingSession(session);
+                  setKingAccount(account);
+                  setMode("LIVE");
+                  setLiveVenue("lighter");
+                }}
+                onKingExit={() => {
+                  saveKingSession(null);
+                  setKingSession(null);
+                  setKingAccount(null);
+                  toast("Exited Sponsored Team Mode.");
+                }}
+                onStartTrading={() => {
+                  setTab("cards");
+                  window.history.replaceState({}, "", "/");
+                }}
               />
             )}
 
@@ -1607,6 +1845,8 @@ export function App() {
               <WalletPlayView
                 mode={mode}
                 setMode={setMode}
+                isSponsored={isSponsored}
+                sponsoredLabel={kingSession?.slot.label}
                 user={dbUser}
                 openPaperSnaps={paperOpens}
                 mids={mids}
@@ -1614,7 +1854,7 @@ export function App() {
                 walletAddress={walletAddress}
                 walletName={walletSession?.walletName ?? null}
                 hlAccount={hlAccount}
-                lighterAccount={lighterAccount}
+                lighterAccount={effectiveLighterAccount}
                 lighterCreds={lighterCreds}
                 chainBalances={chainBalances}
                 busyAction={busyAction}
@@ -1642,9 +1882,12 @@ export function App() {
                 onDepositHlArb={handleDepositHlArb}
                 onWithdrawHl={handleWithdrawHl}
                 onRefreshBalances={async () => {
-                  if (walletAddress) {
+                  if (isSponsored && kingSession) {
+                    await refreshKingAccount(kingSession.sessionToken);
+                    toast.success("Sponsored balances refreshed.");
+                  } else if (walletAddress) {
                     await refreshAccountAndChains(walletAddress);
-                    toast.success("Balances refreshed!");
+                    toast.success("Balances refreshed.");
                   }
                 }}
                 onResetPaper={async () => {
@@ -1652,10 +1895,11 @@ export function App() {
                     const s = await resetDbPaper(dbUser.id);
                     applySession(s);
                     playSfx("pop", sfxOn);
-                    toast("Fresh $1,000 play balance ready!");
+                    toast("Fresh $1,000 play balance ready.");
                   }
                 }}
                 onGoCards={() => setTab("cards")}
+                onOpenAccess={openAccessView}
               />
             )}
           </section>

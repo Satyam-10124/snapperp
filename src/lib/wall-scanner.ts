@@ -26,6 +26,10 @@ export interface MarketWallSnapshot {
   oiUsdM: number;
   bookDepthUsd?: number;
   trend15m?: "UP" | "DOWN" | "FLAT";
+  trend5m?: "UP" | "DOWN" | "FLAT";
+  timeframeTag?: "15m" | "5m";
+  isAPlus?: boolean;
+  thesis?: string;
   bnImbPct: number;
   hlImbPct: number;
   ltImbPct: number;
@@ -314,26 +318,26 @@ export function buildAssetPlaybookVariants(
   return [
     {
       id: "flagship",
-      badge: "🎯 Flagship",
+      badge: "Flagship",
       name: `5-Pillar ${market.side} (2.25R)`,
       horizon: "15–60m",
-      thesis: `Balanced ATR stop behind ${wallHint} · 5P Score ${market.pillarScore ?? 0}.`,
+      thesis: `Balanced ATR stop behind ${wallHint} · 5-Pillar score ${market.pillarScore ?? 0}.`,
       plan: buildScalpPlan(market, riskUsd, maxNotionalCap, { targetR: 2.25, feeBpsRoundTrip }),
     },
     {
       id: "micro",
-      badge: "⚡ Micro-Scalp",
+      badge: "Micro-Scalp",
       name: `Fast Wall Bounce (1.5R)`,
       horizon: "3–15m",
-      thesis: `Tight 0.65× ATR stop for higher win-rate quick scalp off ${wallHint}.`,
+      thesis: `Tight 0.65× ATR stop for higher win-rate quick scalps off ${wallHint}.`,
       plan: buildScalpPlan(market, riskUsd, maxNotionalCap, { targetR: 1.5, slMult: 0.65, feeBpsRoundTrip }),
     },
     {
       id: "split",
-      badge: "🧱 50/50 Split",
-      name: `Dip Limit + Market (2.4R)`,
+      badge: "50/50 Split",
+      name: `Limit + Market (2.4R)`,
       horizon: "30m–4h",
-      thesis: `50% immediate IOC + 50% passive limit resting inside ${wallHint} for better avg fill.`,
+      thesis: `50% immediate fill + 50% passive limit resting inside ${wallHint} for a better average entry.`,
       plan: buildScalpPlan(market, riskUsd, maxNotionalCap, {
         targetR: 2.4,
         slMult: 1.15,
@@ -343,18 +347,18 @@ export function buildAssetPlaybookVariants(
     },
     {
       id: "runner",
-      badge: "🚀 Runner",
-      name: `Chandelier Trend (3.5R)`,
+      badge: "Runner",
+      name: `Trend Expansion (3.5R)`,
       horizon: "2–12h",
-      thesis: `Wide 1.35× structural stop targeting full macro trend expansion (${market.trend15m || "15m"} structure).`,
+      thesis: `Wider 1.35× structural stop targeting full trend expansion (${market.trend15m || "15m"} regime).`,
       plan: buildScalpPlan(market, riskUsd, maxNotionalCap, { targetR: 3.5, slMult: 1.35, feeBpsRoundTrip }),
     },
     {
       id: "safe2x",
-      badge: "🛡️ Safe 2×",
-      name: `Zero-Liq Swing (2.0R)`,
+      badge: "Safe 2x",
+      name: `Low-Leverage Swing (2.0R)`,
       horizon: "1–8h",
-      thesis: `Capped 2× leverage for near-zero liquidation stress during volatile candles.`,
+      thesis: `Capped 2× leverage for wide breathing room during volatile candles.`,
       plan: buildScalpPlan(market, riskUsd, maxNotionalCap, {
         targetR: 2.0,
         slMult: 1.4,
@@ -364,10 +368,10 @@ export function buildAssetPlaybookVariants(
     },
     {
       id: "sniper",
-      badge: "🔥 Sniper",
-      name: `Tight-Stop Torque (1.8R)`,
+      badge: "Sniper",
+      name: `Tight-Stop Breakout (1.8R)`,
       horizon: "5–20m",
-      thesis: `0.55× razor stop for maximum ROE burst if ${market.symbol} breaks immediately.`,
+      thesis: `Tight 0.55× stop for high capital efficiency when ${market.symbol} breaks immediately.`,
       plan: buildScalpPlan(market, riskUsd, maxNotionalCap, {
         targetR: 1.8,
         slMult: 0.55,
@@ -377,10 +381,10 @@ export function buildAssetPlaybookVariants(
     },
     {
       id: "probe",
-      badge: "📊 Half-Probe",
+      badge: "Half-Probe",
       name: `0.5× Risk Scout (2.25R)`,
       horizon: "15–60m",
-      thesis: `Half-size starter risk while testing ${market.symbol} orderflow (RSI1h ${market.rsi1h ?? 50}).`,
+      thesis: `Half-size starter position to test ${market.symbol} orderflow before scaling in (RSI1h ${market.rsi1h ?? 50}).`,
       plan: buildScalpPlan(market, Math.max(0.25, riskUsd * 0.5), maxNotionalCap, {
         targetR: 2.25,
         feeBpsRoundTrip,
@@ -388,10 +392,10 @@ export function buildAssetPlaybookVariants(
     },
     {
       id: "fade",
-      badge: "🔄 Contrarian",
+      badge: "Contrarian",
       name: `Fade ${oppSide} Wall (1.75R)`,
       horizon: "10–45m",
-      thesis: `Counter-trend fade off opposing ${oppWallHint} (RSI1h ${market.rsi1h ?? 50}) — experienced scalpers.`,
+      thesis: `Counter-trend fade off opposing ${oppWallHint} (RSI1h ${market.rsi1h ?? 50}) for active scalpers.`,
       contrarian: true,
       plan: buildScalpPlan(market, Math.max(0.25, riskUsd * 0.65), maxNotionalCap, {
         targetR: 1.75,

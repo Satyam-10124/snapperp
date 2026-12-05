@@ -5,16 +5,29 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 import {
+  claimBonusCode,
   closeSnap,
+  createBonusCode,
+  createKingCode,
   createSnap,
+  getBonusClaimByWallet,
+  getKingCredentialsByToken,
   getLeaderboard,
   getPublicSnap,
   getRecentGlobalSnaps,
   getUserWithSnaps,
+  listBonusClaims,
+  listBonusCodes,
+  listKingCodes,
   lockSnapBe,
+  markBonusClaimPaid,
+  redeemKingCode,
   resetUserPaper,
+  revokeKingCode,
+  toggleBonusCode,
   updateUserProfile,
   upsertSession,
+  verifyKingAdminKey,
 } from "./db.mjs";
 import { clientIp, publicId, rateLimit, routeClass } from "./guard.mjs";
 
@@ -35,31 +48,58 @@ const HL_INFO = "https://api.hyperliquid.xyz/info";
 const KALSHI_BASE = "https://api.elections.kalshi.com/trade-api/v2";
 const GAMMA_BASE = "https://gamma-api.polymarket.com";
 
-// 18-Asset Multi-Class Universe: 10 Crypto + 2 Metals (Gold/Silver) + 6 Hot US Stocks (Nvidia, Tesla, etc.)
+// 45-Asset Live-Verified Multi-Class Universe (ALL 45 active on BOTH Lighter L2 0% Fee & Hyperliquid L1/HIP-3 -> 45 × 8 = 360 Swipable Variants!)
 const WATCH_ASSETS = [
-  // 🔥 Crypto Majors (Lighter 0% Fee + Hyperliquid L1 + Binance + Bybit + Coinbase Spot)
-  { symbol: "BTC", category: "crypto", marketId: 1, hlCoin: "BTC", hlDex: null, bnSym: "BTCUSDT", cbSym: "BTC-USD", pxDec: 1, minSlPct: 0.0065 },
-  { symbol: "ETH", category: "crypto", marketId: 0, hlCoin: "ETH", hlDex: null, bnSym: "ETHUSDT", cbSym: "ETH-USD", pxDec: 2, minSlPct: 0.0075 },
-  { symbol: "SOL", category: "crypto", marketId: 2, hlCoin: "SOL", hlDex: null, bnSym: "SOLUSDT", cbSym: "SOL-USD", pxDec: 2, minSlPct: 0.0085 },
-  { symbol: "HYPE", category: "crypto", marketId: 24, hlCoin: "HYPE", hlDex: null, bnSym: null, cbSym: "HYPE-USD", pxDec: 2, minSlPct: 0.0095 },
-  { symbol: "ZEC", category: "crypto", marketId: 90, hlCoin: "ZEC", hlDex: null, bnSym: "ZECUSDT", cbSym: "ZEC-USD", pxDec: 2, minSlPct: 0.010 },
-  { symbol: "XRP", category: "crypto", marketId: 7, hlCoin: "XRP", hlDex: null, bnSym: "XRPUSDT", cbSym: "XRP-USD", pxDec: 4, minSlPct: 0.0085 },
-  { symbol: "SUI", category: "crypto", marketId: 16, hlCoin: "SUI", hlDex: null, bnSym: "SUIUSDT", cbSym: "SUI-USD", pxDec: 4, minSlPct: 0.0095 },
-  { symbol: "AAVE", category: "crypto", marketId: 27, hlCoin: "AAVE", hlDex: null, bnSym: "AAVEUSDT", cbSym: "AAVE-USD", pxDec: 2, minSlPct: 0.009 },
-  { symbol: "AVAX", category: "crypto", marketId: 9, hlCoin: "AVAX", hlDex: null, bnSym: "AVAXUSDT", cbSym: "AVAX-USD", pxDec: 2, minSlPct: 0.009 },
-  { symbol: "DOGE", category: "crypto", marketId: 3, hlCoin: "DOGE", hlDex: null, bnSym: "DOGEUSDT", cbSym: "DOGE-USD", pxDec: 5, minSlPct: 0.0095 },
+  // 30 Liquid Crypto Perps (Top 15 include Binance + Bybit + Coinbase Spot + 15m CVD)
+  { symbol: "BTC", category: "crypto", marketId: 1, hlCoin: "BTC", hlDex: null, bnSym: "BTCUSDT", cbSym: "BTC-USD", pxDec: 1, minSlPct: 0.0065, topFlow: true },
+  { symbol: "ETH", category: "crypto", marketId: 0, hlCoin: "ETH", hlDex: null, bnSym: "ETHUSDT", cbSym: "ETH-USD", pxDec: 2, minSlPct: 0.0075, topFlow: true },
+  { symbol: "SOL", category: "crypto", marketId: 2, hlCoin: "SOL", hlDex: null, bnSym: "SOLUSDT", cbSym: "SOL-USD", pxDec: 3, minSlPct: 0.0085, topFlow: true },
+  { symbol: "HYPE", category: "crypto", marketId: 24, hlCoin: "HYPE", hlDex: null, bnSym: null, cbSym: "HYPE-USD", pxDec: 4, minSlPct: 0.0095, topFlow: true },
+  { symbol: "XRP", category: "crypto", marketId: 7, hlCoin: "XRP", hlDex: null, bnSym: "XRPUSDT", cbSym: "XRP-USD", pxDec: 5, minSlPct: 0.0085, topFlow: true },
+  { symbol: "SUI", category: "crypto", marketId: 16, hlCoin: "SUI", hlDex: null, bnSym: "SUIUSDT", cbSym: "SUI-USD", pxDec: 5, minSlPct: 0.0095, topFlow: true },
+  { symbol: "DOGE", category: "crypto", marketId: 3, hlCoin: "DOGE", hlDex: null, bnSym: "DOGEUSDT", cbSym: "DOGE-USD", pxDec: 5, minSlPct: 0.0095, topFlow: true },
+  { symbol: "AVAX", category: "crypto", marketId: 9, hlCoin: "AVAX", hlDex: null, bnSym: "AVAXUSDT", cbSym: "AVAX-USD", pxDec: 3, minSlPct: 0.009, topFlow: true },
+  { symbol: "AAVE", category: "crypto", marketId: 27, hlCoin: "AAVE", hlDex: null, bnSym: "AAVEUSDT", cbSym: "AAVE-USD", pxDec: 3, minSlPct: 0.009, topFlow: true },
+  { symbol: "ZEC", category: "crypto", marketId: 90, hlCoin: "ZEC", hlDex: null, bnSym: "ZECUSDT", cbSym: "ZEC-USD", pxDec: 3, minSlPct: 0.01, topFlow: true },
+  { symbol: "LINK", category: "crypto", marketId: 8, hlCoin: "LINK", hlDex: null, bnSym: "LINKUSDT", cbSym: "LINK-USD", pxDec: 4, minSlPct: 0.009, topFlow: true },
+  { symbol: "BNB", category: "crypto", marketId: 25, hlCoin: "BNB", hlDex: null, bnSym: "BNBUSDT", cbSym: null, pxDec: 2, minSlPct: 0.0075, topFlow: true },
+  { symbol: "LTC", category: "crypto", marketId: 35, hlCoin: "LTC", hlDex: null, bnSym: "LTCUSDT", cbSym: "LTC-USD", pxDec: 3, minSlPct: 0.0085, topFlow: true },
+  { symbol: "ADA", category: "crypto", marketId: 39, hlCoin: "ADA", hlDex: null, bnSym: "ADAUSDT", cbSym: "ADA-USD", pxDec: 5, minSlPct: 0.009, topFlow: true },
+  { symbol: "NEAR", category: "crypto", marketId: 10, hlCoin: "NEAR", hlDex: null, bnSym: "NEARUSDT", cbSym: "NEAR-USD", pxDec: 4, minSlPct: 0.0095, topFlow: true },
+  { symbol: "ARB", category: "crypto", marketId: 50, hlCoin: "ARB", hlDex: null, bnSym: null, cbSym: null, pxDec: 5, minSlPct: 0.0095, topFlow: false },
+  { symbol: "OP", category: "crypto", marketId: 55, hlCoin: "OP", hlDex: null, bnSym: null, cbSym: null, pxDec: 5, minSlPct: 0.0095, topFlow: false },
+  { symbol: "UNI", category: "crypto", marketId: 30, hlCoin: "UNI", hlDex: null, bnSym: null, cbSym: null, pxDec: 4, minSlPct: 0.009, topFlow: false },
+  { symbol: "TAO", category: "crypto", marketId: 13, hlCoin: "TAO", hlDex: null, bnSym: null, cbSym: null, pxDec: 2, minSlPct: 0.011, topFlow: false },
+  { symbol: "WIF", category: "crypto", marketId: 5, hlCoin: "WIF", hlDex: null, bnSym: null, cbSym: null, pxDec: 5, minSlPct: 0.011, topFlow: false },
+  { symbol: "ENA", category: "crypto", marketId: 29, hlCoin: "ENA", hlDex: null, bnSym: null, cbSym: null, pxDec: 5, minSlPct: 0.0105, topFlow: false },
+  { symbol: "PENDLE", category: "crypto", marketId: 37, hlCoin: "PENDLE", hlDex: null, bnSym: null, cbSym: null, pxDec: 4, minSlPct: 0.01, topFlow: false },
+  { symbol: "ONDO", category: "crypto", marketId: 38, hlCoin: "ONDO", hlDex: null, bnSym: null, cbSym: null, pxDec: 5, minSlPct: 0.0095, topFlow: false },
+  { symbol: "JUP", category: "crypto", marketId: 26, hlCoin: "JUP", hlDex: null, bnSym: null, cbSym: null, pxDec: 5, minSlPct: 0.01, topFlow: false },
+  { symbol: "TIA", category: "crypto", marketId: 67, hlCoin: "TIA", hlDex: null, bnSym: null, cbSym: null, pxDec: 4, minSlPct: 0.0105, topFlow: false },
+  { symbol: "DOT", category: "crypto", marketId: 11, hlCoin: "DOT", hlDex: null, bnSym: null, cbSym: null, pxDec: 4, minSlPct: 0.009, topFlow: false },
+  { symbol: "APT", category: "crypto", marketId: 31, hlCoin: "APT", hlDex: null, bnSym: null, cbSym: null, pxDec: 4, minSlPct: 0.0095, topFlow: false },
+  { symbol: "BCH", category: "crypto", marketId: 58, hlCoin: "BCH", hlDex: null, bnSym: null, cbSym: null, pxDec: 2, minSlPct: 0.0085, topFlow: false },
+  { symbol: "TRX", category: "crypto", marketId: 43, hlCoin: "TRX", hlDex: null, bnSym: null, cbSym: null, pxDec: 5, minSlPct: 0.007, topFlow: false },
+  { symbol: "FARTCOIN", category: "crypto", marketId: 21, hlCoin: "FARTCOIN", hlDex: null, bnSym: null, cbSym: null, pxDec: 5, minSlPct: 0.012, topFlow: false },
 
-  // 🥇 Metals & Macro (Lighter 0% Fee + Hyperliquid HIP-3 xyz Candles & Books)
-  { symbol: "XAU", category: "metals", marketId: 92, hlCoin: "xyz:GOLD", hlDex: "xyz", bnSym: null, cbSym: null, pxDec: 2, minSlPct: 0.0045 },
-  { symbol: "XAG", category: "metals", marketId: 93, hlCoin: "xyz:SILVER", hlDex: "xyz", bnSym: null, cbSym: null, pxDec: 3, minSlPct: 0.0065 },
+  // 3 Metals & Commodities (Lighter 0% Fee + Hyperliquid HIP-3 xyz / PAXG)
+  { symbol: "XAU", category: "metals", marketId: 92, hlCoin: "xyz:GOLD", hlDex: "xyz", bnSym: null, cbSym: null, pxDec: 2, minSlPct: 0.0045, topFlow: false },
+  { symbol: "XAG", category: "metals", marketId: 93, hlCoin: "xyz:SILVER", hlDex: "xyz", bnSym: null, cbSym: null, pxDec: 3, minSlPct: 0.0065, topFlow: false },
+  { symbol: "PAXG", category: "metals", marketId: 48, hlCoin: "PAXG", hlDex: null, bnSym: null, cbSym: null, pxDec: 2, minSlPct: 0.0045, topFlow: false },
 
-  // 📈 Hot US Stocks (Lighter 0% Fee + Hyperliquid HIP-3 xyz Candles & Books)
-  { symbol: "NVDA", category: "stocks", marketId: 110, hlCoin: "xyz:NVDA", hlDex: "xyz", bnSym: null, cbSym: null, pxDec: 2, minSlPct: 0.0065 },
-  { symbol: "TSLA", category: "stocks", marketId: 112, hlCoin: "xyz:TSLA", hlDex: "xyz", bnSym: null, cbSym: null, pxDec: 2, minSlPct: 0.008 },
-  { symbol: "PLTR", category: "stocks", marketId: 111, hlCoin: "xyz:PLTR", hlDex: "xyz", bnSym: null, cbSym: null, pxDec: 2, minSlPct: 0.0085 },
-  { symbol: "COIN", category: "stocks", marketId: 109, hlCoin: "xyz:COIN", hlDex: "xyz", bnSym: null, cbSym: null, pxDec: 2, minSlPct: 0.0085 },
-  { symbol: "MSTR", category: "stocks", marketId: 122, hlCoin: "xyz:MSTR", hlDex: "xyz", bnSym: null, cbSym: null, pxDec: 2, minSlPct: 0.0095 },
-  { symbol: "AAPL", category: "stocks", marketId: 113, hlCoin: "xyz:AAPL", hlDex: "xyz", bnSym: null, cbSym: null, pxDec: 2, minSlPct: 0.0055 },
+  // 12 24/7 US Equities (Lighter 0% Fee + Hyperliquid HIP-3 xyz)
+  { symbol: "NVDA", category: "stocks", marketId: 110, hlCoin: "xyz:NVDA", hlDex: "xyz", bnSym: null, cbSym: null, pxDec: 2, minSlPct: 0.0065, topFlow: false },
+  { symbol: "TSLA", category: "stocks", marketId: 112, hlCoin: "xyz:TSLA", hlDex: "xyz", bnSym: null, cbSym: null, pxDec: 2, minSlPct: 0.008, topFlow: false },
+  { symbol: "AAPL", category: "stocks", marketId: 113, hlCoin: "xyz:AAPL", hlDex: "xyz", bnSym: null, cbSym: null, pxDec: 2, minSlPct: 0.0055, topFlow: false },
+  { symbol: "MSFT", category: "stocks", marketId: 115, hlCoin: "xyz:MSFT", hlDex: "xyz", bnSym: null, cbSym: null, pxDec: 2, minSlPct: 0.0055, topFlow: false },
+  { symbol: "META", category: "stocks", marketId: 117, hlCoin: "xyz:META", hlDex: "xyz", bnSym: null, cbSym: null, pxDec: 2, minSlPct: 0.0065, topFlow: false },
+  { symbol: "AMZN", category: "stocks", marketId: 114, hlCoin: "xyz:AMZN", hlDex: "xyz", bnSym: null, cbSym: null, pxDec: 2, minSlPct: 0.006, topFlow: false },
+  { symbol: "GOOGL", category: "stocks", marketId: 116, hlCoin: "xyz:GOOGL", hlDex: "xyz", bnSym: null, cbSym: null, pxDec: 2, minSlPct: 0.006, topFlow: false },
+  { symbol: "PLTR", category: "stocks", marketId: 111, hlCoin: "xyz:PLTR", hlDex: "xyz", bnSym: null, cbSym: null, pxDec: 2, minSlPct: 0.0085, topFlow: false },
+  { symbol: "COIN", category: "stocks", marketId: 109, hlCoin: "xyz:COIN", hlDex: "xyz", bnSym: null, cbSym: null, pxDec: 2, minSlPct: 0.0085, topFlow: false },
+  { symbol: "MSTR", category: "stocks", marketId: 122, hlCoin: "xyz:MSTR", hlDex: "xyz", bnSym: null, cbSym: null, pxDec: 2, minSlPct: 0.0095, topFlow: false },
+  { symbol: "AMD", category: "stocks", marketId: 138, hlCoin: "xyz:AMD", hlDex: "xyz", bnSym: null, cbSym: null, pxDec: 2, minSlPct: 0.0075, topFlow: false },
+  { symbol: "HOOD", category: "stocks", marketId: 108, hlCoin: "xyz:HOOD", hlDex: "xyz", bnSym: null, cbSym: null, pxDec: 2, minSlPct: 0.0085, topFlow: false },
 ];
 
 const ASSET_BY_SYMBOL = new Map(WATCH_ASSETS.map((a) => [a.symbol, a]));
@@ -240,38 +280,44 @@ async function fetchMacroPillars() {
   return macroCache;
 }
 
-// ─── LIGHTER L2 ORDERBOOKS CACHE (Staggered across all 18 assets to prevent rate-limiting) ───
+// ─── LIGHTER L2 ORDERBOOKS CACHE (Chunked across all 45 assets without rate-limiting) ───
 let lighterCache = { updatedAt: "", bySymbol: {} };
 let lighterCacheAt = 0;
 let lighterInFlight = null;
 
 async function fetchLighterBooks() {
-  if (Date.now() - lighterCacheAt < 14_000 && Object.keys(lighterCache.bySymbol).length >= 12) {
+  if (Date.now() - lighterCacheAt < 24_000 && Object.keys(lighterCache.bySymbol).length >= 30) {
     return lighterCache;
   }
   if (lighterInFlight) return lighterInFlight;
 
   lighterInFlight = (async () => {
     const bySymbol = { ...lighterCache.bySymbol };
-    for (const { symbol, marketId, category } of WATCH_ASSETS) {
-      try {
-        const ob = await getJson(`${LIGHTER_REST}/api/v1/orderBookOrders?market_id=${marketId}&limit=40`, {}, 4500);
-        if (ob?.bids?.length && ob?.asks?.length) {
-          const mid = (Number(ob.bids[0].price) + Number(ob.asks[0].price)) / 2;
-          const band = category === "crypto" ? 0.035 : 0.015;
-          const bidUsd = ob.bids
-            .filter((o) => Number(o.price) >= mid * (1 - band))
-            .reduce((s, o) => s + Number(o.price || 0) * Number(o.remaining_base_amount || 0), 0);
-          const askUsd = ob.asks
-            .filter((o) => Number(o.price) <= mid * (1 + band))
-            .reduce((s, o) => s + Number(o.price || 0) * Number(o.remaining_base_amount || 0), 0);
-          const imbPct = bidUsd + askUsd > 0 ? ((bidUsd - askUsd) / (bidUsd + askUsd)) * 100 : 0;
-          bySymbol[symbol] = { marketId, mid, bidUsd, askUsd, imbPct: Number(imbPct.toFixed(1)) };
-        }
-      } catch {
-        // keep cached value
-      }
-      await sleep(55);
+    const chunkSize = 5;
+    for (let i = 0; i < WATCH_ASSETS.length; i += chunkSize) {
+      const batch = WATCH_ASSETS.slice(i, i + chunkSize);
+      await Promise.all(
+        batch.map(async ({ symbol, marketId, category }) => {
+          try {
+            const ob = await getJson(`${LIGHTER_REST}/api/v1/orderBookOrders?market_id=${marketId}&limit=35`, {}, 4500);
+            if (ob?.bids?.length && ob?.asks?.length) {
+              const mid = (Number(ob.bids[0].price) + Number(ob.asks[0].price)) / 2;
+              const band = category === "crypto" ? 0.035 : 0.015;
+              const bidUsd = ob.bids
+                .filter((o) => Number(o.price) >= mid * (1 - band))
+                .reduce((s, o) => s + Number(o.price || 0) * Number(o.remaining_base_amount || 0), 0);
+              const askUsd = ob.asks
+                .filter((o) => Number(o.price) <= mid * (1 + band))
+                .reduce((s, o) => s + Number(o.price || 0) * Number(o.remaining_base_amount || 0), 0);
+              const imbPct = bidUsd + askUsd > 0 ? ((bidUsd - askUsd) / (bidUsd + askUsd)) * 100 : 0;
+              bySymbol[symbol] = { marketId, mid, bidUsd, askUsd, imbPct: Number(imbPct.toFixed(1)) };
+            }
+          } catch {
+            // keep cached value
+          }
+        })
+      );
+      await sleep(75);
     }
     lighterCache = { updatedAt: new Date().toISOString(), bySymbol };
     lighterCacheAt = Date.now();
@@ -355,31 +401,41 @@ function calcEma(closes, period) {
   return ema;
 }
 
-// ─── PILLAR 5: 15m ATR + 1h RSI + 15m EMA9/21 Trend Regime Cache (Cached 45s per asset) ───
+// ─── PILLAR 5: Multi-Timeframe 5m + 15m + 1h Structure Cache (Cached 60s per asset) ───
 const structCache = new Map();
 async function fetchAssetStructure(asset, markPx) {
   const c = structCache.get(asset.symbol);
-  if (c && Date.now() - c.at < 45_000) return c.val;
+  if (c && Date.now() - c.at < 60_000) return c.val;
   const now = Date.now();
-  const [c1h, c15m] = await Promise.all([
+  const [c1h, c15m, c5m] = await Promise.all([
     hlPost({ type: "candleSnapshot", req: { coin: asset.hlCoin, interval: "1h", startTime: now - 30 * 3600_000, endTime: now } }),
     hlPost({ type: "candleSnapshot", req: { coin: asset.hlCoin, interval: "15m", startTime: now - 8 * 3600_000, endTime: now } }),
+    hlPost({ type: "candleSnapshot", req: { coin: asset.hlCoin, interval: "5m", startTime: now - 2.5 * 3600_000, endTime: now } }),
   ]);
   const arr1h = Array.isArray(c1h) ? c1h : [];
   const arr15 = Array.isArray(c15m) ? c15m : [];
+  const arr5 = Array.isArray(c5m) ? c5m : [];
   const closes1h = arr1h.map((x) => Number(x.c)).filter((n) => n > 0);
   const closes15 = arr15.map((x) => Number(x.c)).filter((n) => n > 0);
+  const closes5 = arr5.map((x) => Number(x.c)).filter((n) => n > 0);
 
   const rsi1h = calcRsi(closes1h);
   const rsi15m = calcRsi(closes15);
   const atr15 = calcAtr(arr15, markPx, asset.minSlPct);
   const atr15Pct = markPx > 0 ? Number(((atr15 / markPx) * 100).toFixed(3)) : asset.minSlPct * 100;
 
-  // 15m EMA9 vs EMA21 Trend & Reversal Tape Detection (Stops catching falling knives!)
+  // 15m EMA9 vs EMA21 Trend & Reversal Tape Detection
   const ema9 = calcEma(closes15, 9);
   const ema21 = calcEma(closes15, 21);
   const emaDiffPct = ema21 > 0 ? ((ema9 - ema21) / ema21) * 100 : 0;
   const trend15m = emaDiffPct > 0.14 ? "UP" : emaDiffPct < -0.14 ? "DOWN" : "FLAT";
+
+  // 5m EMA5 vs EMA13 Fast Scalp Momentum Detection
+  const ema5mFast = calcEma(closes5, 5);
+  const ema5mSlow = calcEma(closes5, 13);
+  const ema5DiffPct = ema5mSlow > 0 ? ((ema5mFast - ema5mSlow) / ema5mSlow) * 100 : 0;
+  const trend5m = ema5DiffPct > 0.09 ? "UP" : ema5DiffPct < -0.09 ? "DOWN" : "FLAT";
+
   const last15 = arr15[arr15.length - 1];
   const prev15 = arr15[arr15.length - 2];
   const lastCandleBullish = last15 ? Number(last15.c) > Number(last15.o) : false;
@@ -387,7 +443,7 @@ async function fetchAssetStructure(asset, markPx) {
     trend15m === "DOWN" &&
     Boolean(last15 && prev15 && Number(last15.l) <= Number(prev15.l) && Number(last15.c) <= Number(last15.o));
 
-  // Fallback 24h change directly from 1h candles so 24h% & btcCrash NEVER reset to 0.0%!
+  // Fallback 24h change directly from 1h candles so 24h% & btcCrash never reset to 0.0%
   const ref24 = closes1h.length >= 25 ? closes1h[closes1h.length - 25] : closes1h[0] || 0;
   const chg24hFromCandles = ref24 > 0 && markPx > 0 ? ((markPx - ref24) / ref24) * 100 : 0;
 
@@ -397,6 +453,7 @@ async function fetchAssetStructure(asset, markPx) {
     atr15,
     atr15Pct,
     trend15m,
+    trend5m,
     emaDiffPct: Number(emaDiffPct.toFixed(2)),
     lastCandleBullish,
     waterfallDown,
@@ -553,245 +610,277 @@ async function computeUnifiedWalls() {
         : btcStructCached?.chg24hFromCandles ?? 0;
     const btcCrash = btcChg24h <= -3.0;
 
-    const rows = await Promise.all(
-      WATCH_ASSETS.map(async (item) => {
-        const hlMeta = hlInfoByCoin.get(item.hlCoin);
-        const ltEntry = ltData.bySymbol[item.symbol];
-        const livePx = hlMeta?.midPx || ltEntry?.mid || 0;
-        if (livePx <= 0) return null;
+    const rows = [];
+    const chunkSize = 8;
+    for (let i = 0; i < WATCH_ASSETS.length; i += chunkSize) {
+      const batch = WATCH_ASSETS.slice(i, i + chunkSize);
+      const batchRows = await Promise.all(
+        batch.map(async (item) => {
+          const hlMeta = hlInfoByCoin.get(item.hlCoin);
+          const ltEntry = ltData.bySymbol[item.symbol];
+          const livePx = hlMeta?.midPx || ltEntry?.mid || 0;
+          if (livePx <= 0) return null;
 
-        const [hlBook, bnDepth, bybOb, cbOb, cvd15m, struct] = await Promise.all([
-          hlPost({ type: "l2Book", coin: item.hlCoin }),
-          item.bnSym ? getJson(`https://fapi.binance.com/fapi/v1/depth?symbol=${item.bnSym}&limit=100`, {}, 4500) : null,
-          item.bnSym
-            ? getJson(`https://api.bybit.com/v5/market/orderbook?category=linear&symbol=${item.bnSym}&limit=50`, {}, 4500)
-            : null,
-          item.cbSym ? getJson(`https://api.exchange.coinbase.com/products/${item.cbSym}/book?level=2`, {}, 4500) : null,
-          fetchBinance15mCvd(item.bnSym),
-          fetchAssetStructure(item, livePx),
-        ]);
+          const [hlBook, bnDepth, bybOb, cbOb, cvd15m, struct] = await Promise.all([
+            hlPost({ type: "l2Book", coin: item.hlCoin }),
+            item.topFlow && item.bnSym
+              ? getJson(`https://fapi.binance.com/fapi/v1/depth?symbol=${item.bnSym}&limit=100`, {}, 4500)
+              : null,
+            item.topFlow && item.bnSym
+              ? getJson(`https://api.bybit.com/v5/market/orderbook?category=linear&symbol=${item.bnSym}&limit=50`, {}, 4500)
+              : null,
+            item.topFlow && item.cbSym
+              ? getJson(`https://api.exchange.coinbase.com/products/${item.cbSym}/book?level=2`, {}, 4500)
+              : null,
+            item.topFlow && item.bnSym ? fetchBinance15mCvd(item.bnSym) : null,
+            fetchAssetStructure(item, livePx),
+          ]);
 
-        const band = item.category === "crypto" ? 0.035 : 0.015;
-        const lo = livePx * (1 - band);
-        const hi = livePx * (1 + band);
-        const imbOf = (bids, asks) => {
-          const b = bids.filter(([p]) => p >= lo && p <= livePx).reduce((s, [p, sz]) => s + p * sz, 0);
-          const a = asks.filter(([p]) => p <= hi && p >= livePx).reduce((s, [p, sz]) => s + p * sz, 0);
-          return b + a > 0 ? { b, a, imb: Number((((b - a) / (b + a)) * 100).toFixed(1)) } : null;
-        };
+          const band = item.category === "crypto" ? 0.035 : 0.015;
+          const lo = livePx * (1 - band);
+          const hi = livePx * (1 + band);
+          const imbOf = (bids, asks) => {
+            const b = bids.filter(([p]) => p >= lo && p <= livePx).reduce((s, [p, sz]) => s + p * sz, 0);
+            const a = asks.filter(([p]) => p <= hi && p >= livePx).reduce((s, [p, sz]) => s + p * sz, 0);
+            return b + a > 0 ? { b, a, imb: Number((((b - a) / (b + a)) * 100).toFixed(1)) } : null;
+          };
 
-        const hlV = hlBook?.levels
-          ? imbOf(
-              hlBook.levels[0].map((x) => [+x.px, +x.sz]),
-              hlBook.levels[1].map((x) => [+x.px, +x.sz])
-            )
-          : null;
-        const bnV = bnDepth?.bids && bnDepth?.asks
-          ? imbOf(
-              bnDepth.bids.map(([p, s]) => [+p, +s]),
-              bnDepth.asks.map(([p, s]) => [+p, +s])
-            )
-          : null;
-        const bybV = bybOb?.result?.b && bybOb?.result?.a
-          ? imbOf(
-              bybOb.result.b.map(([p, s]) => [+p, +s]),
-              bybOb.result.a.map(([p, s]) => [+p, +s])
-            )
-          : null;
-        const cbV = cbOb?.bids && cbOb?.asks
-          ? imbOf(
-              cbOb.bids.map(([p, s]) => [+p, +s]),
-              cbOb.asks.map(([p, s]) => [+p, +s])
-            )
-          : null;
-        const ltV = ltEntry ? { b: ltEntry.bidUsd, a: ltEntry.askUsd, imb: ltEntry.imbPct } : null;
+          const hlV = hlBook?.levels
+            ? imbOf(
+                hlBook.levels[0].map((x) => [+x.px, +x.sz]),
+                hlBook.levels[1].map((x) => [+x.px, +x.sz])
+              )
+            : null;
+          const bnV = bnDepth?.bids && bnDepth?.asks
+            ? imbOf(
+                bnDepth.bids.map(([p, s]) => [+p, +s]),
+                bnDepth.asks.map(([p, s]) => [+p, +s])
+              )
+            : null;
+          const bybV = bybOb?.result?.b && bybOb?.result?.a
+            ? imbOf(
+                bybOb.result.b.map(([p, s]) => [+p, +s]),
+                bybOb.result.a.map(([p, s]) => [+p, +s])
+              )
+            : null;
+          const cbV = cbOb?.bids && cbOb?.asks
+            ? imbOf(
+                cbOb.bids.map(([p, s]) => [+p, +s]),
+                cbOb.asks.map(([p, s]) => [+p, +s])
+              )
+            : null;
+          const ltV = ltEntry ? { b: ltEntry.bidUsd, a: ltEntry.askUsd, imb: ltEntry.imbPct } : null;
 
-        let totB = 0;
-        let totA = 0;
-        let activeVenues = 0;
-        for (const v of [hlV, ltV, bnV, bybV, cbV]) {
-          if (!v) continue;
-          activeVenues++;
-          totB += v.b;
-          totA += v.a;
-        }
-        const netBookImb = totB + totA > 0 ? Number((((totB - totA) / (totB + totA)) * 100).toFixed(1)) : 0;
-
-        const hlImbPct = hlV?.imb ?? 0;
-        const bnImbPct = bnV?.imb ?? 0;
-        const ltImbPct = ltV?.imb ?? 0;
-        const bybImbPct = bybV?.imb ?? null;
-        const cbImbPct = cbV?.imb ?? null;
-
-        // Key bid / ask wall callouts
-        let keyBidWall = `Book $${Math.round(totB / 1000)}k`;
-        let keyAskWall = `Book $${Math.round(totA / 1000)}k`;
-        if (bnDepth?.bids?.length && bnDepth?.asks?.length) {
-          let maxB = { px: 0, usd: 0 };
-          let maxA = { px: 0, usd: 0 };
-          for (const [ps, ss] of bnDepth.bids) {
-            const p = +ps;
-            const v = p * +ss;
-            if (p >= livePx * 0.992 && v > maxB.usd) maxB = { px: p, usd: v };
+          let totB = 0;
+          let totA = 0;
+          let activeVenues = 0;
+          for (const v of [hlV, ltV, bnV, bybV, cbV]) {
+            if (!v) continue;
+            activeVenues++;
+            totB += v.b;
+            totA += v.a;
           }
-          for (const [ps, ss] of bnDepth.asks) {
-            const p = +ps;
-            const v = p * +ss;
-            if (p <= livePx * 1.008 && v > maxA.usd) maxA = { px: p, usd: v };
+          const netBookImb = totB + totA > 0 ? Number((((totB - totA) / (totB + totA)) * 100).toFixed(1)) : 0;
+
+          const hlImbPct = hlV?.imb ?? 0;
+          const bnImbPct = bnV?.imb ?? 0;
+          const ltImbPct = ltV?.imb ?? 0;
+          const bybImbPct = bybV?.imb ?? null;
+          const cbImbPct = cbV?.imb ?? null;
+
+          let keyBidWall = `Book $${Math.round(totB / 1000)}k`;
+          let keyAskWall = `Book $${Math.round(totA / 1000)}k`;
+          if (bnDepth?.bids?.length && bnDepth?.asks?.length) {
+            let maxB = { px: 0, usd: 0 };
+            let maxA = { px: 0, usd: 0 };
+            for (const [ps, ss] of bnDepth.bids) {
+              const p = +ps;
+              const v = p * +ss;
+              if (p >= livePx * 0.992 && v > maxB.usd) maxB = { px: p, usd: v };
+            }
+            for (const [ps, ss] of bnDepth.asks) {
+              const p = +ps;
+              const v = p * +ss;
+              if (p <= livePx * 1.008 && v > maxA.usd) maxA = { px: p, usd: v };
+            }
+            if (maxB.usd > 0) keyBidWall = `$${Math.round(maxB.usd / 1000)}k @ $${maxB.px.toFixed(item.pxDec)}`;
+            if (maxA.usd > 0) keyAskWall = `$${Math.round(maxA.usd / 1000)}k @ $${maxA.px.toFixed(item.pxDec)}`;
+          } else if (ltV) {
+            keyBidWall = `LT $${Math.round(ltV.b / 1000)}k`;
+            keyAskWall = `LT $${Math.round(ltV.a / 1000)}k`;
           }
-          if (maxB.usd > 0) keyBidWall = `$${Math.round(maxB.usd / 1000)}k @ $${maxB.px.toFixed(item.pxDec)}`;
-          if (maxA.usd > 0) keyAskWall = `$${Math.round(maxA.usd / 1000)}k @ $${maxA.px.toFixed(item.pxDec)}`;
-        } else if (ltV) {
-          keyBidWall = `LT $${Math.round(ltV.b / 1000)}k`;
-          keyAskWall = `LT $${Math.round(ltV.a / 1000)}k`;
-        }
 
-        const fundingAnnPct = Number((hlMeta?.fundingAnnPct ?? 0).toFixed(1));
-        const rawChg = hlMeta?.chg24hPct ?? 0;
-        const chg24hPct = Number(
-          (Math.abs(rawChg) > 0.01 ? rawChg : struct.chg24hFromCandles || 0).toFixed(2)
-        );
-        const cvd15mPct = cvd15m ? cvd15m.cvdPct : null;
-        const takerBuy5mPct = cvd15m ? Number(((cvd15m.cvdPct + 100) / 2).toFixed(1)) : 50;
+          const fundingAnnPct = Number((hlMeta?.fundingAnnPct ?? 0).toFixed(1));
+          const rawChg = hlMeta?.chg24hPct ?? 0;
+          const chg24hPct = Number(
+            (Math.abs(rawChg) > 0.01 ? rawChg : struct.chg24hFromCandles || 0).toFixed(2)
+          );
+          const cvd15mPct = cvd15m ? cvd15m.cvdPct : null;
+          const takerBuy5mPct = cvd15m ? Number(((cvd15m.cvdPct + 100) / 2).toFixed(1)) : 50;
 
-        // Visible ±0.5% primary venue liquidity for Whale Book-Depth Impact Guard ($5 -> $5M safe!)
-        const depthLo = livePx * 0.995;
-        const depthHi = livePx * 1.005;
-        let bookDepthUsd = 0;
-        if (hlBook?.levels) {
-          for (const sideArr of hlBook.levels) {
-            for (const x of sideArr) {
-              const p = Number(x.px);
-              if (p >= depthLo && p <= depthHi) bookDepthUsd += p * Number(x.sz);
+          const depthLo = livePx * 0.995;
+          const depthHi = livePx * 1.005;
+          let bookDepthUsd = 0;
+          if (hlBook?.levels) {
+            for (const sideArr of hlBook.levels) {
+              for (const x of sideArr) {
+                const p = Number(x.px);
+                if (p >= depthLo && p <= depthHi) bookDepthUsd += p * Number(x.sz);
+              }
             }
           }
-        }
-        if (ltV) bookDepthUsd += (ltV.b + ltV.a) * 0.45;
-        if (bnDepth?.bids && bnDepth?.asks) {
-          for (const [ps, ss] of bnDepth.bids) {
-            const p = Number(ps);
-            if (p >= depthLo && p <= livePx) bookDepthUsd += p * Number(ss);
+          if (ltV) bookDepthUsd += (ltV.b + ltV.a) * 0.45;
+          if (bnDepth?.bids && bnDepth?.asks) {
+            for (const [ps, ss] of bnDepth.bids) {
+              const p = Number(ps);
+              if (p >= depthLo && p <= livePx) bookDepthUsd += p * Number(ss);
+            }
+            for (const [ps, ss] of bnDepth.asks) {
+              const p = Number(ps);
+              if (p <= depthHi && p >= livePx) bookDepthUsd += p * Number(ss);
+            }
           }
-          for (const [ps, ss] of bnDepth.asks) {
-            const p = Number(ps);
-            if (p <= depthHi && p >= livePx) bookDepthUsd += p * Number(ss);
+          bookDepthUsd = Math.max(50_000, Math.round(bookDepthUsd));
+
+          // ─── QUANT v6.0 MULTI-TIMEFRAME 5-PILLAR SCORE (-100 to +100) ───
+          let score = 0;
+          score += Math.max(-30, Math.min(30, netBookImb * 1.15));
+          if (cbImbPct !== null) score += Math.max(-18, Math.min(18, cbImbPct * 0.38));
+          if (cvd15mPct !== null) score += Math.max(-26, Math.min(26, cvd15mPct * 0.72));
+
+          if (struct.trend15m === "UP") score += 16;
+          else if (struct.trend15m === "DOWN") score -= 16;
+
+          if (struct.trend5m === "UP") score += 7;
+          else if (struct.trend5m === "DOWN") score -= 7;
+
+          const buyerTurned = (cvd15mPct !== null && cvd15mPct >= 8) || struct.lastCandleBullish;
+          const sellerTurned = (cvd15mPct !== null && cvd15mPct <= -8) || !struct.lastCandleBullish;
+          if (struct.rsi1h <= 28 && buyerTurned && !struct.waterfallDown) score += 12;
+          else if (struct.rsi1h >= 70 && sellerTurned) score -= 12;
+
+          if (fundingAnnPct <= -12 && buyerTurned) score += 10;
+          else if (fundingAnnPct >= 18 && netBookImb < 0) score -= 10;
+
+          const pillarScore = Number(Math.max(-100, Math.min(100, score)).toFixed(1));
+          const side = pillarScore >= 0 ? "LONG" : "SHORT";
+          const absScore = Math.abs(pillarScore);
+
+          let verdict = "WAIT";
+          let blocked = false;
+          let isAPlus = false;
+          let timeframeTag = "15m";
+          const effectiveBtcCrash = btcCrash || (item.symbol === "BTC" && chg24hPct <= -3.0);
+          const fast5mAligned =
+            (side === "LONG" && struct.trend5m === "UP" && netBookImb >= 15) ||
+            (side === "SHORT" && struct.trend5m === "DOWN" && netBookImb <= -15);
+
+          if (side === "LONG" && struct.waterfallDown && !(cvd15mPct !== null && cvd15mPct >= 15)) {
+            verdict = "BLOCK: Falling Knife";
+            blocked = true;
+          } else if (
+            item.category === "crypto" &&
+            side === "LONG" &&
+            item.symbol !== "BTC" &&
+            effectiveBtcCrash &&
+            !(struct.trend15m === "UP" || (absScore >= 52 && buyerTurned))
+          ) {
+            verdict = "BLOCK: BTC Crash";
+            blocked = true;
+          } else if (side === "SHORT" && fundingAnnPct <= -15) {
+            verdict = "BLOCK: Squeeze Risk";
+            blocked = true;
+          } else if (absScore >= 32) {
+            verdict = `A+ ${side}`;
+            isAPlus = true;
+            timeframeTag = "15m";
+          } else if (absScore >= 22 && fast5mAligned) {
+            verdict = `A+ 5m ${side}`;
+            isAPlus = true;
+            timeframeTag = "5m";
+          } else if (absScore >= 16) {
+            verdict = `WATCH ${side}`;
           }
-        }
-        bookDepthUsd = Math.max(50_000, Math.round(bookDepthUsd));
 
-        // ─── QUANT v5.4 TREND-ALIGNED 5-PILLAR INSTITUTIONAL SCORE (-100 to +100) ───
-        // Fixes falling-knife longs by gating oversold RSI behind active tape/candle turn & EMA9/21 trend!
-        let score = 0;
-        score += Math.max(-28, Math.min(28, netBookImb * 1.15));                    // Pillar 3: Multi-venue orderbook walls
-        if (cbImbPct !== null) score += Math.max(-18, Math.min(18, cbImbPct * 0.38)); // Pillar 3: Coinbase US Spot
-        if (cvd15mPct !== null) score += Math.max(-26, Math.min(26, cvd15mPct * 0.72)); // Pillar 4: Real-time 15m Taker CVD (tape leads!)
+          const confidence = Math.min(97, Math.max(45, Math.round(48 + absScore * 0.55 - (blocked ? 20 : 0))));
+          const vibeTag = blocked
+            ? verdict
+            : isAPlus
+              ? `${timeframeTag} A+ · ${pillarScore >= 0 ? "+" : ""}${Math.round(pillarScore)}`
+              : side === "LONG"
+                ? `Bid Wall ${netBookImb >= 0 ? "+" : ""}${Math.round(netBookImb)}%`
+                : `Ask Wall ${Math.round(netBookImb)}%`;
 
-        // Pillar 5A: 15m EMA9/21 Trend Regime Alignment (Stops fighting waterfall dumps!)
-        if (struct.trend15m === "UP") score += 16;
-        else if (struct.trend15m === "DOWN") score -= 16;
+          // Clear plain-English summary so any user immediately understands why this setup exists
+          let thesis = "";
+          if (blocked) {
+            thesis = `Paused by risk shield (${verdict.replace("BLOCK: ", "")}). Wait for structure to clear or swipe next.`;
+          } else if (isAPlus && timeframeTag === "15m") {
+            thesis = `${side === "LONG" ? "Buyers" : "Sellers"} control ${activeVenues}-venue books (${netBookImb >= 0 ? "+" : ""}${Math.round(netBookImb)}%) with ${struct.trend15m.toLowerCase()} 15m structure and RSI ${struct.rsi1h}.`;
+          } else if (isAPlus && timeframeTag === "5m") {
+            thesis = `Fast 5m momentum aligns with ${side === "LONG" ? "bid" : "ask"} liquidity (${netBookImb >= 0 ? "+" : ""}${Math.round(netBookImb)}%) for a quick scalp.`;
+          } else {
+            thesis = `Developing ${side.toLowerCase()} book skew (${netBookImb >= 0 ? "+" : ""}${Math.round(netBookImb)}%) · 1h RSI ${struct.rsi1h} · ATR ${struct.atr15Pct}%.`;
+          }
 
-        // Pillar 5B: Tape-Gated RSI Reversal (Oversold ONLY scores bullish if buyers actually step in!)
-        const buyerTurned = (cvd15mPct !== null && cvd15mPct >= 8) || struct.lastCandleBullish;
-        const sellerTurned = (cvd15mPct !== null && cvd15mPct <= -8) || !struct.lastCandleBullish;
-        if (struct.rsi1h <= 28 && buyerTurned && !struct.waterfallDown) score += 12;
-        else if (struct.rsi1h >= 70 && sellerTurned) score -= 12;
+          return {
+            symbol: item.symbol,
+            category: item.category,
+            hlCoin: item.hlCoin,
+            hlExecutable: (hlMeta?.idx ?? -1) >= 0,
+            hlOnlyIsolated: Boolean(hlMeta?.onlyIsolated),
+            lighterMarketId: item.marketId,
+            hlAssetIndex: hlMeta?.idx ?? -1,
+            szDecimals: hlMeta?.szDecimals ?? 2,
+            maxLeverage: hlMeta?.maxLeverage ?? 10,
+            pxDecimals: item.pxDec,
+            minSlPct: item.minSlPct,
+            livePx,
+            chg24hPct,
+            fundingAnnPct,
+            oiUsdM: Number((hlMeta?.oiUsdM ?? 0).toFixed(1)),
+            bookDepthUsd,
+            trend15m: struct.trend15m,
+            trend5m: struct.trend5m,
+            timeframeTag,
+            isAPlus,
+            thesis,
+            bnImbPct,
+            hlImbPct,
+            ltImbPct,
+            bybImbPct,
+            cbImbPct,
+            cvd15mPct,
+            cvd15mUsd: cvd15m?.cvdUsd ?? null,
+            rsi1h: struct.rsi1h,
+            rsi15m: struct.rsi15m,
+            atr15: Number(struct.atr15.toPrecision(5)),
+            atr15Pct: struct.atr15Pct,
+            activeVenues,
+            compositeWallPct: netBookImb,
+            pillarScore,
+            verdict,
+            blocked,
+            takerBuy5mPct,
+            keyBidWall,
+            keyAskWall,
+            side,
+            vibeTag,
+            confidence,
+          };
+        })
+      );
+      rows.push(...batchRows);
+    }
 
-        // Pillar 5C: Funding Squeeze / Crowded Flush
-        if (fundingAnnPct <= -12 && buyerTurned) score += 10;
-        else if (fundingAnnPct >= 18 && netBookImb < 0) score -= 10;
-
-        const pillarScore = Number(Math.max(-100, Math.min(100, score)).toFixed(1));
-        const side = pillarScore >= 0 ? "LONG" : "SHORT";
-        const absScore = Math.abs(pillarScore);
-
-        // Hard Institutional Anti-Trap Regime Blockers
-        let verdict = "WAIT";
-        let blocked = false;
-        const effectiveBtcCrash = btcCrash || (item.symbol === "BTC" && chg24hPct <= -3.0);
-        if (side === "LONG" && struct.waterfallDown && !(cvd15mPct !== null && cvd15mPct >= 15)) {
-          verdict = "BLOCK: Falling Knife";
-          blocked = true;
-        } else if (
-          item.category === "crypto" &&
-          side === "LONG" &&
-          item.symbol !== "BTC" &&
-          effectiveBtcCrash &&
-          !(struct.trend15m === "UP" || (absScore >= 52 && buyerTurned))
-        ) {
-          verdict = "BLOCK: BTC Crash";
-          blocked = true;
-        } else if (side === "SHORT" && fundingAnnPct <= -15) {
-          verdict = "BLOCK: Squeeze Risk";
-          blocked = true;
-        } else if (absScore >= 34) {
-          verdict = `★ A+ ${side}`;
-        } else if (absScore >= 18) {
-          verdict = `WATCH ${side}`;
-        }
-
-        const confidence = Math.min(97, Math.max(45, Math.round(48 + absScore * 0.55 - (blocked ? 20 : 0))));
-        const vibeTag = blocked
-          ? verdict
-          : absScore >= 34
-            ? `5P A+ ${pillarScore >= 0 ? "+" : ""}${Math.round(pillarScore)}`
-            : side === "LONG"
-              ? `Bid Wall ${netBookImb >= 0 ? "+" : ""}${Math.round(netBookImb)}%`
-              : `Ask Wall ${Math.round(netBookImb)}%`;
-
-        return {
-          symbol: item.symbol,
-          category: item.category,
-          hlCoin: item.hlCoin,
-          hlExecutable: (hlMeta?.idx ?? -1) >= 0,
-          hlOnlyIsolated: Boolean(hlMeta?.onlyIsolated),
-          lighterMarketId: item.marketId,
-          hlAssetIndex: hlMeta?.idx ?? -1,
-          szDecimals: hlMeta?.szDecimals ?? 2,
-          maxLeverage: hlMeta?.maxLeverage ?? 10,
-          pxDecimals: item.pxDec,
-          minSlPct: item.minSlPct,
-          livePx,
-          chg24hPct,
-          fundingAnnPct,
-          oiUsdM: Number((hlMeta?.oiUsdM ?? 0).toFixed(1)),
-          bookDepthUsd,
-          trend15m: struct.trend15m,
-          bnImbPct,
-          hlImbPct,
-          ltImbPct,
-          bybImbPct,
-          cbImbPct,
-          cvd15mPct,
-          cvd15mUsd: cvd15m?.cvdUsd ?? null,
-          rsi1h: struct.rsi1h,
-          rsi15m: struct.rsi15m,
-          atr15: Number(struct.atr15.toPrecision(5)),
-          atr15Pct: struct.atr15Pct,
-          activeVenues,
-          compositeWallPct: netBookImb,
-          pillarScore,
-          verdict,
-          blocked,
-          takerBuy5mPct,
-          keyBidWall,
-          keyAskWall,
-          side,
-          vibeTag,
-          confidence,
-        };
-      })
-    );
-
-    // Rank cleanly: Non-blocked A+ 5-Pillar setups FIRST, then WATCH, then blocked/chop last!
+    // Rank cleanly: Non-blocked A+ (15m then 5m) FIRST, then WATCH, then blocked last
     const markets = rows.filter(Boolean).sort((a, b) => {
       if (a.blocked !== b.blocked) return a.blocked ? 1 : -1;
-      const aPlus = String(a.verdict || "").startsWith("★") ? 1 : 0;
-      const bPlus = String(b.verdict || "").startsWith("★") ? 1 : 0;
-      if (aPlus !== bPlus) return bPlus - aPlus;
+      if (a.isAPlus !== b.isAPlus) return a.isAPlus ? -1 : 1;
       return Math.abs(b.pillarScore) - Math.abs(a.pillarScore);
     });
 
-    wallsCache = { updatedAt: new Date().toISOString(), engine: "5-Pillar Quant v5.4", macro, markets, mids };
+    wallsCache = { updatedAt: new Date().toISOString(), engine: "5-Pillar Quant v6.0", macro, markets, mids };
     wallsCacheAt = Date.now();
     return wallsCache;
   })().finally(() => {
@@ -801,18 +890,373 @@ async function computeUnifiedWalls() {
   return wallsInFlight;
 }
 
+// ─── SHARED LIGHTER EXECUTION ENGINE (Used by Non-Custodial /api/lighter/* AND /api/king/* Sponsored Vault) ───
+async function fetchLighterAccountByIndex(accountIndex) {
+  const j = await getJson(`${LIGHTER_REST}/api/v1/account?by=index&value=${accountIndex}`);
+  const acc = j?.accounts?.[0];
+  if (!acc) {
+    return { found: false, accountIndex, collateral: 0, available: 0, positions: [] };
+  }
+  const positions = (acc.positions || [])
+    .filter((p) => Math.abs(Number(p.position || 0)) > 0 || Number(p.open_order_count || 0) > 0)
+    .map((p) => ({
+      symbol: String(p.symbol),
+      side: Number(p.sign || 1) === -1 ? "SHORT" : "LONG",
+      size: Math.abs(Number(p.position || 0)),
+      avgEntry: Number(p.avg_entry_price || 0),
+      uPnL: Number(p.unrealized_pnl || 0),
+      openOrders: Number(p.open_order_count || 0),
+    }));
+  return {
+    found: true,
+    accountIndex: Number(acc.index || accountIndex),
+    collateral: Number(acc.collateral || 0),
+    available: Number(acc.available_balance || 0),
+    positions,
+  };
+}
+
+async function runLighterExecute({ accIdx, keyIdx, pk, symbol, side, leverage, size, slPx, tpPx, splitEntry, splitLimitPx }) {
+  const isShort = side === "SHORT";
+  const lev = Math.min(10, Math.max(2, Math.round(Number(leverage || 5))));
+  const mkt = await getLighterMarketMeta(String(symbol || "").toUpperCase());
+  const szScale = 10 ** Number(mkt.supported_size_decimals);
+  const pxScale = 10 ** Number(mkt.supported_price_decimals);
+  const szNum = Math.max(Number(mkt.min_base_amount || 0), Number(size || 0));
+  const baseAmt = Math.round(szNum * szScale);
+
+  const py = `
+import asyncio, json, os, time
+import lighter
+from lighter.signer_client import CreateOrderTxReq
+BASE_URL = "${LIGHTER_REST}"
+acc_idx = int(os.environ["LT_ACC_IDX"])
+key_idx = int(os.environ["LT_KEY_IDX"])
+priv_key = os.environ["LT_API_PK"]
+mkt_id = int(os.environ["LT_MKT_ID"])
+lev = int(os.environ["LT_LEV"])
+base_amt = int(os.environ["LT_BASE_AMT"])
+is_short = os.environ["LT_IS_SHORT"] == "1"
+sl_px = float(os.environ["LT_SL_PX"])
+tp_px = float(os.environ["LT_TP_PX"])
+px_scale = int(os.environ["LT_PX_SCALE"])
+sz_scale = int(os.environ["LT_SZ_SCALE"])
+split_entry = os.environ["LT_SPLIT"] == "1"
+split_lim_px = float(os.environ["LT_SPLIT_PX"])
+
+async def main():
+    client = lighter.SignerClient(url=BASE_URL, account_index=acc_idx, api_private_keys={key_idx: priv_key})
+    try:
+        await client.update_leverage(market_index=mkt_id, margin_mode=client.CROSS_MARGIN_MODE, leverage=lev, api_key_index=key_idx)
+        coid = int(time.time() * 1000) % 1_900_000_000
+        ideal_px = await client.get_best_price(mkt_id, is_short)
+        mkt_amt = max(1, base_amt // 2) if split_entry and base_amt >= 2 else base_amt
+        lim_amt = base_amt - mkt_amt if split_entry and base_amt >= 2 else 0
+
+        _, resp_mkt, err_mkt = await client.create_market_order_limited_slippage(
+            market_index=mkt_id, client_order_index=coid, base_amount=mkt_amt,
+            max_slippage=0.0045, is_ask=is_short, reduce_only=False, ideal_price=ideal_px, api_key_index=key_idx
+        )
+        if err_mkt:
+            print(json.dumps({"ok": False, "error": f"Lighter entry failed: {err_mkt}"}))
+            return
+        limit_tx = ""
+        if lim_amt > 0 and split_lim_px > 0:
+            await asyncio.sleep(0.35)
+            _, resp_lim, err_lim = await client.create_order(
+                market_index=mkt_id, client_order_index=(coid + 17) % 1_900_000_000,
+                base_amount=lim_amt, price=round(split_lim_px * px_scale), is_ask=is_short,
+                order_type=client.ORDER_TYPE_LIMIT, time_in_force=client.ORDER_TIME_IN_FORCE_GOOD_TILL_TIME,
+                reduce_only=False, trigger_price=0, order_expiry=client.DEFAULT_28_DAY_ORDER_EXPIRY,
+                api_key_index=key_idx
+            )
+            if not err_lim:
+                limit_tx = getattr(resp_lim, "tx_hash", "")
+        await asyncio.sleep(0.45)
+        is_ask_close = 0 if is_short else 1
+        orders = [
+            CreateOrderTxReq(
+                MarketIndex=mkt_id, ClientOrderIndex=0, BaseAmount=0,
+                Price=round(sl_px * (1.006 if is_short else 0.994) * px_scale),
+                IsAsk=is_ask_close, Type=client.ORDER_TYPE_STOP_LOSS,
+                TimeInForce=client.ORDER_TIME_IN_FORCE_IMMEDIATE_OR_CANCEL,
+                ReduceOnly=1, TriggerPrice=round(sl_px * px_scale),
+                OrderExpiry=client.DEFAULT_28_DAY_ORDER_EXPIRY,
+            ),
+            CreateOrderTxReq(
+                MarketIndex=mkt_id, ClientOrderIndex=0, BaseAmount=0,
+                Price=round(tp_px * (1.005 if is_short else 0.995) * px_scale),
+                IsAsk=is_ask_close, Type=client.ORDER_TYPE_TAKE_PROFIT,
+                TimeInForce=client.ORDER_TIME_IN_FORCE_IMMEDIATE_OR_CANCEL,
+                ReduceOnly=1, TriggerPrice=round(tp_px * px_scale),
+                OrderExpiry=client.DEFAULT_28_DAY_ORDER_EXPIRY,
+            ),
+        ]
+        _, resp_oco, err_oco = await client.create_grouped_orders(
+            grouping_type=client.GROUPING_TYPE_ONE_CANCELS_THE_OTHER,
+            orders=orders, api_key_index=key_idx
+        )
+        await asyncio.sleep(0.6)
+        async with lighter.ApiClient(lighter.Configuration(host=BASE_URL)) as api:
+            acc = (await lighter.AccountApi(api).account(by="index", value=str(acc_idx))).to_dict()["accounts"][0]
+        pos = next((p for p in acc["positions"] if int(p["market_id"]) == mkt_id), None)
+        print(json.dumps({
+            "ok": True,
+            "entryTx": getattr(resp_mkt, "tx_hash", ""),
+            "limitTx": limit_tx,
+            "ocoTx": getattr(resp_oco, "tx_hash", "") if not err_oco else "",
+            "filledSz": abs(float(pos["position"])) if pos and abs(float(pos["position"])) > 0 else mkt_amt / sz_scale,
+            "avgPx": float(pos["avg_entry_price"]) if pos and float(pos["avg_entry_price"]) > 0 else ideal_px / px_scale,
+        }))
+    finally:
+        await client.close()
+
+asyncio.run(main())
+`;
+  const { stdout } = await execFileAsync(resolveLighterPython(), ["-c", py], {
+    timeout: 25_000,
+    env: {
+      ...pyBaseEnv(),
+      LT_ACC_IDX: String(accIdx),
+      LT_KEY_IDX: String(keyIdx),
+      LT_API_PK: pk,
+      LT_MKT_ID: String(mkt.market_id),
+      LT_LEV: String(lev),
+      LT_BASE_AMT: String(baseAmt),
+      LT_IS_SHORT: isShort ? "1" : "0",
+      LT_SL_PX: String(Number(slPx || 0)),
+      LT_TP_PX: String(Number(tpPx || 0)),
+      LT_PX_SCALE: String(pxScale),
+      LT_SZ_SCALE: String(szScale),
+      LT_SPLIT: splitEntry ? "1" : "0",
+      LT_SPLIT_PX: String(Number(splitLimitPx || 0)),
+    },
+  });
+  return JSON.parse(stdout.trim());
+}
+
+async function runLighterClose({ accIdx, keyIdx, pk, symbol, side, size }) {
+  const isShort = side === "SHORT";
+  const mkt = await getLighterMarketMeta(String(symbol || "").toUpperCase());
+  const szScale = 10 ** Number(mkt.supported_size_decimals);
+  const pxScale = 10 ** Number(mkt.supported_price_decimals);
+  const baseAmt = Math.round(Math.abs(Number(size || 0)) * szScale);
+
+  const py = `
+import asyncio, json, os, time, urllib.request
+import lighter
+BASE_URL = "${LIGHTER_REST}"
+acc_idx = int(os.environ["LT_ACC_IDX"])
+key_idx = int(os.environ["LT_KEY_IDX"])
+priv_key = os.environ["LT_API_PK"]
+mkt_id = int(os.environ["LT_MKT_ID"])
+base_amt = int(os.environ["LT_BASE_AMT"])
+is_ask_close = os.environ["LT_IS_SHORT"] != "1"
+px_scale = int(os.environ["LT_PX_SCALE"])
+
+async def cancel_market_orders(client):
+    auth, err = client.create_auth_token_with_expiry(api_key_index=key_idx)
+    if err or not auth:
+        return
+    req = urllib.request.Request(
+        f"{BASE_URL}/api/v1/accountActiveOrders?account_index={acc_idx}&market_id={mkt_id}",
+        headers={"Authorization": auth},
+    )
+    data = json.loads(urllib.request.urlopen(req, timeout=8).read().decode())
+    for o in data.get("orders", []):
+        oid = o.get("order_index")
+        if oid is not None:
+            try:
+                await client.cancel_order(market_index=mkt_id, order_index=int(oid), api_key_index=key_idx)
+                await asyncio.sleep(0.12)
+            except Exception:
+                pass
+
+async def main():
+    client = lighter.SignerClient(url=BASE_URL, account_index=acc_idx, api_private_keys={key_idx: priv_key})
+    try:
+        coid = int(time.time() * 1000) % 1_900_000_000
+        ideal_px = await client.get_best_price(mkt_id, is_ask_close)
+        _, resp_cls, err_cls = await client.create_market_order_limited_slippage(
+            market_index=mkt_id, client_order_index=coid, base_amount=base_amt,
+            max_slippage=0.005, is_ask=is_ask_close, reduce_only=True, ideal_price=ideal_px, api_key_index=key_idx
+        )
+        if err_cls:
+            print(json.dumps({"ok": False, "error": f"Lighter close failed: {err_cls}"}))
+            return
+        try:
+            await cancel_market_orders(client)
+        except Exception:
+            pass
+        print(json.dumps({"ok": True, "txHash": getattr(resp_cls, "tx_hash", ""), "exitPx": ideal_px / px_scale}))
+    finally:
+        await client.close()
+
+asyncio.run(main())
+`;
+  const { stdout } = await execFileAsync(resolveLighterPython(), ["-c", py], {
+    timeout: 25_000,
+    env: {
+      ...pyBaseEnv(),
+      LT_ACC_IDX: String(accIdx),
+      LT_KEY_IDX: String(keyIdx),
+      LT_API_PK: pk,
+      LT_MKT_ID: String(mkt.market_id),
+      LT_BASE_AMT: String(baseAmt),
+      LT_IS_SHORT: isShort ? "1" : "0",
+      LT_PX_SCALE: String(pxScale),
+    },
+  });
+  return JSON.parse(stdout.trim());
+}
+
+async function runLighterRatchetBe({ accIdx, keyIdx, pk, symbol, side, slPx, tpPx }) {
+  const isShort = side === "SHORT";
+  const mkt = await getLighterMarketMeta(String(symbol || "").toUpperCase());
+  const pxScale = 10 ** Number(mkt.supported_price_decimals);
+
+  const py = `
+import asyncio, json, os, urllib.request
+import lighter
+from lighter.signer_client import CreateOrderTxReq
+BASE_URL = "${LIGHTER_REST}"
+acc_idx = int(os.environ["LT_ACC_IDX"])
+key_idx = int(os.environ["LT_KEY_IDX"])
+priv_key = os.environ["LT_API_PK"]
+mkt_id = int(os.environ["LT_MKT_ID"])
+is_short = os.environ["LT_IS_SHORT"] == "1"
+sl_px = float(os.environ["LT_SL_PX"])
+tp_px = float(os.environ["LT_TP_PX"])
+px_scale = int(os.environ["LT_PX_SCALE"])
+
+async def cancel_market_reduce_orders(client):
+    auth, err = client.create_auth_token_with_expiry(api_key_index=key_idx)
+    if err or not auth:
+        return
+    req = urllib.request.Request(
+        f"{BASE_URL}/api/v1/accountActiveOrders?account_index={acc_idx}&market_id={mkt_id}",
+        headers={"Authorization": auth},
+    )
+    data = json.loads(urllib.request.urlopen(req, timeout=8).read().decode())
+    for o in data.get("orders", []):
+        oid = o.get("order_index")
+        if oid is not None and (o.get("reduce_only") or o.get("type") in ("stop-loss", "take-profit", "stop-loss-limit", "take-profit-limit")):
+            try:
+                await client.cancel_order(market_index=mkt_id, order_index=int(oid), api_key_index=key_idx)
+                await asyncio.sleep(0.12)
+            except Exception:
+                pass
+
+async def main():
+    client = lighter.SignerClient(url=BASE_URL, account_index=acc_idx, api_private_keys={key_idx: priv_key})
+    try:
+        await cancel_market_reduce_orders(client)
+        await asyncio.sleep(0.4)
+        is_ask_close = 0 if is_short else 1
+        orders = [
+            CreateOrderTxReq(
+                MarketIndex=mkt_id, ClientOrderIndex=0, BaseAmount=0,
+                Price=round(sl_px * (1.006 if is_short else 0.994) * px_scale),
+                IsAsk=is_ask_close, Type=client.ORDER_TYPE_STOP_LOSS,
+                TimeInForce=client.ORDER_TIME_IN_FORCE_IMMEDIATE_OR_CANCEL,
+                ReduceOnly=1, TriggerPrice=round(sl_px * px_scale),
+                OrderExpiry=client.DEFAULT_28_DAY_ORDER_EXPIRY,
+            ),
+            CreateOrderTxReq(
+                MarketIndex=mkt_id, ClientOrderIndex=0, BaseAmount=0,
+                Price=round(tp_px * (1.005 if is_short else 0.995) * px_scale),
+                IsAsk=is_ask_close, Type=client.ORDER_TYPE_TAKE_PROFIT,
+                TimeInForce=client.ORDER_TIME_IN_FORCE_IMMEDIATE_OR_CANCEL,
+                ReduceOnly=1, TriggerPrice=round(tp_px * px_scale),
+                OrderExpiry=client.DEFAULT_28_DAY_ORDER_EXPIRY,
+            ),
+        ]
+        _, resp_oco, err_oco = await client.create_grouped_orders(
+            grouping_type=client.GROUPING_TYPE_ONE_CANCELS_THE_OTHER,
+            orders=orders, api_key_index=key_idx
+        )
+        if err_oco:
+            print(json.dumps({"ok": False, "error": f"Ratchet OCO failed: {err_oco}"}))
+            return
+        print(json.dumps({"ok": True, "txHash": getattr(resp_oco, "tx_hash", "")}))
+    finally:
+        await client.close()
+
+asyncio.run(main())
+`;
+  const { stdout } = await execFileAsync(resolveLighterPython(), ["-c", py], {
+    timeout: 25_000,
+    env: {
+      ...pyBaseEnv(),
+      LT_ACC_IDX: String(accIdx),
+      LT_KEY_IDX: String(keyIdx),
+      LT_API_PK: pk,
+      LT_MKT_ID: String(mkt.market_id),
+      LT_IS_SHORT: isShort ? "1" : "0",
+      LT_SL_PX: String(Number(slPx || 0)),
+      LT_TP_PX: String(Number(tpPx || 0)),
+      LT_PX_SCALE: String(pxScale),
+    },
+  });
+  return JSON.parse(stdout.trim());
+}
+
+/**
+ * Optional Auto-Disbursement from a dedicated Base Promo Vault (PROMO_VAULT_BASE_PK).
+ * Strictly separate from any personal wallets! Sends USDC directly to the user's own wallet on Base
+ * (or to their Lighter CCTP intent_address when auto-activating Lighter L2 custody).
+ */
+async function dispatchPromoBonusUsdc(userWallet, amountUsd) {
+  const rawPk = String(process.env.PROMO_VAULT_BASE_PK || "").trim();
+  if (!/^0x[a-fA-F0-9]{64}$/.test(rawPk)) {
+    return { dispatched: false, reason: "Promo vault awaiting funding — queued for admin payout." };
+  }
+  try {
+    const [{ createWalletClient, http: viemHttp, encodeFunctionData }, { privateKeyToAccount }, { base }] =
+      await Promise.all([import("viem"), import("viem/accounts"), import("viem/chains")]);
+    const account = privateKeyToAccount(rawPk);
+    const rpcUrl = process.env.BASE_RPC_URL || "https://mainnet.base.org";
+    const client = createWalletClient({ account, chain: base, transport: viemHttp(rpcUrl) });
+    const baseUsdc = "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913";
+    const amountUnits = BigInt(Math.round(Number(amountUsd) * 1e6));
+
+    // Transfer directly to user's own custody wallet on Base (zero-trust, 100% user custody)
+    const data = encodeFunctionData({
+      abi: [
+        {
+          name: "transfer",
+          type: "function",
+          stateMutability: "nonpayable",
+          inputs: [
+            { name: "to", type: "address" },
+            { name: "amount", type: "uint256" },
+          ],
+          outputs: [{ name: "", type: "bool" }],
+        },
+      ],
+      functionName: "transfer",
+      args: [userWallet, amountUnits],
+    });
+
+    const txHash = await client.sendTransaction({ to: baseUsdc, data, value: 0n });
+    return { dispatched: true, txHash, destinationAddress: userWallet };
+  } catch (err) {
+    return { dispatched: false, reason: err?.shortMessage || err?.message || "Auto-payout unavailable; queued." };
+  }
+}
+
 const server = http.createServer(async (req, res) => {
   try {
     const url = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
     res.setHeader("Access-Control-Allow-Origin", "*");
     res.setHeader("Access-Control-Allow-Methods", "GET, POST, PATCH, OPTIONS");
-    res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization");
+    res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization, X-King-Admin-Key, X-King-Session");
 
     if (url.pathname.startsWith("/api/") && req.method !== "OPTIONS") {
       const wait = rateLimit(clientIp(req), routeClass(req.method, url.pathname));
       if (wait > 0) {
         res.setHeader("Retry-After", String(wait));
-        return sendJson(res, 429, { error: `Slow down, Ted needs a breather. Try again in ${wait}s.` });
+        return sendJson(res, 429, { error: `Rate limit reached. Please retry in ${wait}s.` });
       }
     }
 
@@ -826,8 +1270,9 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, {
         ok: true,
         service: "snapperp",
-        engine: "5-Pillar Quant v5.0",
+        engine: "5-Pillar Quant v6.0",
         assets: WATCH_ASSETS.length,
+        variants: WATCH_ASSETS.length * 8,
         db: "sqlite-wal",
         ts: Date.now(),
       });
@@ -1041,311 +1486,267 @@ asyncio.run(main())
       });
     }
 
-    // ─── Stateless Non-Custodial Lighter 0.00%-Fee Execution Relay (Supports Crypto + XAU + Stocks!) ───
+    // ─── Stateless Non-Custodial Lighter 0.00%-Fee Execution Relay (Supports all 45 Markets!) ───
     if (url.pathname === "/api/lighter/execute" && req.method === "POST") {
       const body = await readJson(req);
       const { accIdx, keyIdx, pk } = validateLighterAuth(body);
-      const symbol = String(body.symbol || "").toUpperCase();
-      const isShort = body.side === "SHORT";
-      const lev = Math.min(10, Math.max(2, Math.round(Number(body.leverage || 5))));
-      const slPx = Number(body.slPx || 0);
-      const tpPx = Number(body.tpPx || 0);
-      const splitEntry = Boolean(body.splitEntry);
-      const splitLimitPx = Number(body.splitLimitPx || 0);
-      const mkt = await getLighterMarketMeta(symbol);
-      const szScale = 10 ** Number(mkt.supported_size_decimals);
-      const pxScale = 10 ** Number(mkt.supported_price_decimals);
-      const szNum = Math.max(Number(mkt.min_base_amount || 0), Number(body.size || 0));
-      const baseAmt = Math.round(szNum * szScale);
-
-      const py = `
-import asyncio, json, os, time
-import lighter
-from lighter.signer_client import CreateOrderTxReq
-BASE_URL = "${LIGHTER_REST}"
-acc_idx = int(os.environ["LT_ACC_IDX"])
-key_idx = int(os.environ["LT_KEY_IDX"])
-priv_key = os.environ["LT_API_PK"]
-mkt_id = int(os.environ["LT_MKT_ID"])
-lev = int(os.environ["LT_LEV"])
-base_amt = int(os.environ["LT_BASE_AMT"])
-is_short = os.environ["LT_IS_SHORT"] == "1"
-sl_px = float(os.environ["LT_SL_PX"])
-tp_px = float(os.environ["LT_TP_PX"])
-px_scale = int(os.environ["LT_PX_SCALE"])
-sz_scale = int(os.environ["LT_SZ_SCALE"])
-split_entry = os.environ["LT_SPLIT"] == "1"
-split_lim_px = float(os.environ["LT_SPLIT_PX"])
-
-async def main():
-    client = lighter.SignerClient(url=BASE_URL, account_index=acc_idx, api_private_keys={key_idx: priv_key})
-    try:
-        await client.update_leverage(market_index=mkt_id, margin_mode=client.CROSS_MARGIN_MODE, leverage=lev, api_key_index=key_idx)
-        coid = int(time.time() * 1000) % 1_900_000_000
-        ideal_px = await client.get_best_price(mkt_id, is_short)
-        mkt_amt = max(1, base_amt // 2) if split_entry and base_amt >= 2 else base_amt
-        lim_amt = base_amt - mkt_amt if split_entry and base_amt >= 2 else 0
-
-        _, resp_mkt, err_mkt = await client.create_market_order_limited_slippage(
-            market_index=mkt_id, client_order_index=coid, base_amount=mkt_amt,
-            max_slippage=0.0045, is_ask=is_short, reduce_only=False, ideal_price=ideal_px, api_key_index=key_idx
-        )
-        if err_mkt:
-            print(json.dumps({"ok": False, "error": f"Lighter entry failed: {err_mkt}"}))
-            return
-        limit_tx = ""
-        if lim_amt > 0 and split_lim_px > 0:
-            await asyncio.sleep(0.35)
-            _, resp_lim, err_lim = await client.create_order(
-                market_index=mkt_id, client_order_index=(coid + 17) % 1_900_000_000,
-                base_amount=lim_amt, price=round(split_lim_px * px_scale), is_ask=is_short,
-                order_type=client.ORDER_TYPE_LIMIT, time_in_force=client.ORDER_TIME_IN_FORCE_GOOD_TILL_TIME,
-                reduce_only=False, trigger_price=0, order_expiry=client.DEFAULT_28_DAY_ORDER_EXPIRY,
-                api_key_index=key_idx
-            )
-            if not err_lim:
-                limit_tx = getattr(resp_lim, "tx_hash", "")
-        await asyncio.sleep(0.45)
-        is_ask_close = 0 if is_short else 1
-        orders = [
-            CreateOrderTxReq(
-                MarketIndex=mkt_id, ClientOrderIndex=0, BaseAmount=0,
-                Price=round(sl_px * (1.006 if is_short else 0.994) * px_scale),
-                IsAsk=is_ask_close, Type=client.ORDER_TYPE_STOP_LOSS,
-                TimeInForce=client.ORDER_TIME_IN_FORCE_IMMEDIATE_OR_CANCEL,
-                ReduceOnly=1, TriggerPrice=round(sl_px * px_scale),
-                OrderExpiry=client.DEFAULT_28_DAY_ORDER_EXPIRY,
-            ),
-            CreateOrderTxReq(
-                MarketIndex=mkt_id, ClientOrderIndex=0, BaseAmount=0,
-                Price=round(tp_px * (1.005 if is_short else 0.995) * px_scale),
-                IsAsk=is_ask_close, Type=client.ORDER_TYPE_TAKE_PROFIT,
-                TimeInForce=client.ORDER_TIME_IN_FORCE_IMMEDIATE_OR_CANCEL,
-                ReduceOnly=1, TriggerPrice=round(tp_px * px_scale),
-                OrderExpiry=client.DEFAULT_28_DAY_ORDER_EXPIRY,
-            ),
-        ]
-        _, resp_oco, err_oco = await client.create_grouped_orders(
-            grouping_type=client.GROUPING_TYPE_ONE_CANCELS_THE_OTHER,
-            orders=orders, api_key_index=key_idx
-        )
-        await asyncio.sleep(0.6)
-        async with lighter.ApiClient(lighter.Configuration(host=BASE_URL)) as api:
-            acc = (await lighter.AccountApi(api).account(by="index", value=str(acc_idx))).to_dict()["accounts"][0]
-        pos = next((p for p in acc["positions"] if int(p["market_id"]) == mkt_id), None)
-        print(json.dumps({
-            "ok": True,
-            "entryTx": getattr(resp_mkt, "tx_hash", ""),
-            "limitTx": limit_tx,
-            "ocoTx": getattr(resp_oco, "tx_hash", "") if not err_oco else "",
-            "filledSz": abs(float(pos["position"])) if pos and abs(float(pos["position"])) > 0 else mkt_amt / sz_scale,
-            "avgPx": float(pos["avg_entry_price"]) if pos and float(pos["avg_entry_price"]) > 0 else ideal_px / px_scale,
-        }))
-    finally:
-        await client.close()
-
-asyncio.run(main())
-`;
-      const { stdout } = await execFileAsync(resolveLighterPython(), ["-c", py], {
-        timeout: 25_000,
-        env: {
-          ...pyBaseEnv(),
-          LT_ACC_IDX: String(accIdx),
-          LT_KEY_IDX: String(keyIdx),
-          LT_API_PK: pk,
-          LT_MKT_ID: String(mkt.market_id),
-          LT_LEV: String(lev),
-          LT_BASE_AMT: String(baseAmt),
-          LT_IS_SHORT: isShort ? "1" : "0",
-          LT_SL_PX: String(slPx),
-          LT_TP_PX: String(tpPx),
-          LT_PX_SCALE: String(pxScale),
-          LT_SZ_SCALE: String(szScale),
-          LT_SPLIT: splitEntry ? "1" : "0",
-          LT_SPLIT_PX: String(splitLimitPx),
-        },
+      const parsed = await runLighterExecute({
+        accIdx,
+        keyIdx,
+        pk,
+        symbol: body.symbol,
+        side: body.side,
+        leverage: body.leverage,
+        size: body.size,
+        slPx: body.slPx,
+        tpPx: body.tpPx,
+        splitEntry: body.splitEntry,
+        splitLimitPx: body.splitLimitPx,
       });
-      const parsed = JSON.parse(stdout.trim());
       return sendJson(res, parsed.ok ? 200 : 400, parsed);
     }
 
     if (url.pathname === "/api/lighter/close" && req.method === "POST") {
       const body = await readJson(req);
       const { accIdx, keyIdx, pk } = validateLighterAuth(body);
-      const symbol = String(body.symbol || "").toUpperCase();
-      const isShort = body.side === "SHORT";
-      const mkt = await getLighterMarketMeta(symbol);
-      const szScale = 10 ** Number(mkt.supported_size_decimals);
-      const pxScale = 10 ** Number(mkt.supported_price_decimals);
-      const baseAmt = Math.round(Math.abs(Number(body.size || 0)) * szScale);
-
-      const py = `
-import asyncio, json, os, time, urllib.request
-import lighter
-BASE_URL = "${LIGHTER_REST}"
-acc_idx = int(os.environ["LT_ACC_IDX"])
-key_idx = int(os.environ["LT_KEY_IDX"])
-priv_key = os.environ["LT_API_PK"]
-mkt_id = int(os.environ["LT_MKT_ID"])
-base_amt = int(os.environ["LT_BASE_AMT"])
-is_ask_close = os.environ["LT_IS_SHORT"] != "1"
-px_scale = int(os.environ["LT_PX_SCALE"])
-
-async def cancel_market_orders(client):
-    auth, err = client.create_auth_token_with_expiry(api_key_index=key_idx)
-    if err or not auth:
-        return
-    req = urllib.request.Request(
-        f"{BASE_URL}/api/v1/accountActiveOrders?account_index={acc_idx}&market_id={mkt_id}",
-        headers={"Authorization": auth},
-    )
-    data = json.loads(urllib.request.urlopen(req, timeout=8).read().decode())
-    for o in data.get("orders", []):
-        oid = o.get("order_index")
-        if oid is not None:
-            try:
-                await client.cancel_order(market_index=mkt_id, order_index=int(oid), api_key_index=key_idx)
-                await asyncio.sleep(0.12)
-            except Exception:
-                pass
-
-async def main():
-    client = lighter.SignerClient(url=BASE_URL, account_index=acc_idx, api_private_keys={key_idx: priv_key})
-    try:
-        # FAST-PATH EXIT: Fire reduce-only market exit FIRST (0ms pre-wait!) to eliminate close slippage!
-        coid = int(time.time() * 1000) % 1_900_000_000
-        ideal_px = await client.get_best_price(mkt_id, is_ask_close)
-        _, resp_cls, err_cls = await client.create_market_order_limited_slippage(
-            market_index=mkt_id, client_order_index=coid, base_amount=base_amt,
-            max_slippage=0.005, is_ask=is_ask_close, reduce_only=True, ideal_price=ideal_px, api_key_index=key_idx
-        )
-        if err_cls:
-            print(json.dumps({"ok": False, "error": f"Lighter close failed: {err_cls}"}))
-            return
-        # Clean up leftover per-market SL/TP orders AFTER the exit is locked in (never touches other coins!)
-        try:
-            await cancel_market_orders(client)
-        except Exception:
-            pass
-        print(json.dumps({"ok": True, "txHash": getattr(resp_cls, "tx_hash", ""), "exitPx": ideal_px / px_scale}))
-    finally:
-        await client.close()
-
-asyncio.run(main())
-`;
-      const { stdout } = await execFileAsync(resolveLighterPython(), ["-c", py], {
-        timeout: 25_000,
-        env: {
-          ...pyBaseEnv(),
-          LT_ACC_IDX: String(accIdx),
-          LT_KEY_IDX: String(keyIdx),
-          LT_API_PK: pk,
-          LT_MKT_ID: String(mkt.market_id),
-          LT_BASE_AMT: String(baseAmt),
-          LT_IS_SHORT: isShort ? "1" : "0",
-          LT_PX_SCALE: String(pxScale),
-        },
+      const parsed = await runLighterClose({
+        accIdx,
+        keyIdx,
+        pk,
+        symbol: body.symbol,
+        side: body.side,
+        size: body.size,
       });
-      const parsed = JSON.parse(stdout.trim());
       return sendJson(res, parsed.ok ? 200 : 400, parsed);
     }
 
     if (url.pathname === "/api/lighter/ratchet-be" && req.method === "POST") {
       const body = await readJson(req);
       const { accIdx, keyIdx, pk } = validateLighterAuth(body);
-      const symbol = String(body.symbol || "").toUpperCase();
-      const isShort = body.side === "SHORT";
-      const slPx = Number(body.slPx || 0);
-      const tpPx = Number(body.tpPx || 0);
-      const mkt = await getLighterMarketMeta(symbol);
-      const pxScale = 10 ** Number(mkt.supported_price_decimals);
-
-      const py = `
-import asyncio, json, os, urllib.request
-import lighter
-from lighter.signer_client import CreateOrderTxReq
-BASE_URL = "${LIGHTER_REST}"
-acc_idx = int(os.environ["LT_ACC_IDX"])
-key_idx = int(os.environ["LT_KEY_IDX"])
-priv_key = os.environ["LT_API_PK"]
-mkt_id = int(os.environ["LT_MKT_ID"])
-is_short = os.environ["LT_IS_SHORT"] == "1"
-sl_px = float(os.environ["LT_SL_PX"])
-tp_px = float(os.environ["LT_TP_PX"])
-px_scale = int(os.environ["LT_PX_SCALE"])
-
-async def cancel_market_reduce_orders(client):
-    auth, err = client.create_auth_token_with_expiry(api_key_index=key_idx)
-    if err or not auth:
-        return
-    req = urllib.request.Request(
-        f"{BASE_URL}/api/v1/accountActiveOrders?account_index={acc_idx}&market_id={mkt_id}",
-        headers={"Authorization": auth},
-    )
-    data = json.loads(urllib.request.urlopen(req, timeout=8).read().decode())
-    for o in data.get("orders", []):
-        oid = o.get("order_index")
-        if oid is not None and (o.get("reduce_only") or o.get("type") in ("stop-loss", "take-profit", "stop-loss-limit", "take-profit-limit")):
-            try:
-                await client.cancel_order(market_index=mkt_id, order_index=int(oid), api_key_index=key_idx)
-                await asyncio.sleep(0.12)
-            except Exception:
-                pass
-
-async def main():
-    client = lighter.SignerClient(url=BASE_URL, account_index=acc_idx, api_private_keys={key_idx: priv_key})
-    try:
-        # Per-market reduce-only cancellation ONLY — preserves all other Lighter positions & resting dip bids!
-        await cancel_market_reduce_orders(client)
-        await asyncio.sleep(0.4)
-        is_ask_close = 0 if is_short else 1
-        orders = [
-            CreateOrderTxReq(
-                MarketIndex=mkt_id, ClientOrderIndex=0, BaseAmount=0,
-                Price=round(sl_px * (1.006 if is_short else 0.994) * px_scale),
-                IsAsk=is_ask_close, Type=client.ORDER_TYPE_STOP_LOSS,
-                TimeInForce=client.ORDER_TIME_IN_FORCE_IMMEDIATE_OR_CANCEL,
-                ReduceOnly=1, TriggerPrice=round(sl_px * px_scale),
-                OrderExpiry=client.DEFAULT_28_DAY_ORDER_EXPIRY,
-            ),
-            CreateOrderTxReq(
-                MarketIndex=mkt_id, ClientOrderIndex=0, BaseAmount=0,
-                Price=round(tp_px * (1.005 if is_short else 0.995) * px_scale),
-                IsAsk=is_ask_close, Type=client.ORDER_TYPE_TAKE_PROFIT,
-                TimeInForce=client.ORDER_TIME_IN_FORCE_IMMEDIATE_OR_CANCEL,
-                ReduceOnly=1, TriggerPrice=round(tp_px * px_scale),
-                OrderExpiry=client.DEFAULT_28_DAY_ORDER_EXPIRY,
-            ),
-        ]
-        _, resp_oco, err_oco = await client.create_grouped_orders(
-            grouping_type=client.GROUPING_TYPE_ONE_CANCELS_THE_OTHER,
-            orders=orders, api_key_index=key_idx
-        )
-        if err_oco:
-            print(json.dumps({"ok": False, "error": f"Ratchet OCO failed: {err_oco}"}))
-            return
-        print(json.dumps({"ok": True, "txHash": getattr(resp_oco, "tx_hash", "")}))
-    finally:
-        await client.close()
-
-asyncio.run(main())
-`;
-      const { stdout } = await execFileAsync(resolveLighterPython(), ["-c", py], {
-        timeout: 25_000,
-        env: {
-          ...pyBaseEnv(),
-          LT_ACC_IDX: String(accIdx),
-          LT_KEY_IDX: String(keyIdx),
-          LT_API_PK: pk,
-          LT_MKT_ID: String(mkt.market_id),
-          LT_IS_SHORT: isShort ? "1" : "0",
-          LT_SL_PX: String(slPx),
-          LT_TP_PX: String(tpPx),
-          LT_PX_SCALE: String(pxScale),
-        },
+      const parsed = await runLighterRatchetBe({
+        accIdx,
+        keyIdx,
+        pk,
+        symbol: body.symbol,
+        side: body.side,
+        slPx: body.slPx,
+        tpPx: body.tpPx,
       });
-      const parsed = JSON.parse(stdout.trim());
       return sendJson(res, parsed.ok ? 200 : 400, parsed);
+    }
+
+    // ─── /king INTERNAL TEAM SPONSORED VAULT (Max 4 Active Codes · $5.10 Sub-Accounts · Withdrawals Blocked) ───
+    if (url.pathname === "/api/king/admin/overview" && req.method === "GET") {
+      if (!verifyKingAdminKey(req.headers["x-king-admin-key"])) {
+        return sendJson(res, 401, { error: "Invalid admin key." });
+      }
+      const codes = listKingCodes();
+      const enrichedCodes = await Promise.all(
+        codes.map(async (c) => {
+          if (c.revoked) return { ...c, liveAccount: null };
+          const liveAccount = await fetchLighterAccountByIndex(c.lighterAccountIndex).catch(() => null);
+          return { ...c, liveAccount };
+        })
+      );
+      return sendJson(res, 200, {
+        ok: true,
+        maxKingCodes: 4,
+        activeKingCodes: codes.filter((c) => !c.revoked).length,
+        promoVaultConfigured: /^0x[a-fA-F0-9]{64}$/.test(String(process.env.PROMO_VAULT_BASE_PK || "").trim()),
+        kingCodes: enrichedCodes,
+        bonusCodes: listBonusCodes(),
+        bonusClaims: listBonusClaims(60),
+      });
+    }
+
+    if (url.pathname === "/api/king/admin/create-code" && req.method === "POST") {
+      if (!verifyKingAdminKey(req.headers["x-king-admin-key"])) {
+        return sendJson(res, 401, { error: "Invalid admin key." });
+      }
+      const body = await readJson(req);
+      const slot = createKingCode({
+        code: body.code,
+        label: body.label,
+        lighterAccountIndex: body.lighterAccountIndex,
+        lighterApiKeyIndex: body.lighterApiKeyIndex,
+        apiPrivateKey: body.apiPrivateKey,
+        allocatedUsd: body.allocatedUsd ?? 5.1,
+      });
+      return sendJson(res, 200, { ok: true, slot });
+    }
+
+    if (url.pathname === "/api/king/admin/revoke-code" && req.method === "POST") {
+      if (!verifyKingAdminKey(req.headers["x-king-admin-key"])) {
+        return sendJson(res, 401, { error: "Invalid admin key." });
+      }
+      const body = await readJson(req);
+      const slot = revokeKingCode(body.code);
+      return sendJson(res, 200, { ok: true, slot });
+    }
+
+    if (url.pathname === "/api/king/admin/create-bonus" && req.method === "POST") {
+      if (!verifyKingAdminKey(req.headers["x-king-admin-key"])) {
+        return sendJson(res, 401, { error: "Invalid admin key." });
+      }
+      const body = await readJson(req);
+      const bonus = createBonusCode({
+        code: body.code,
+        amountUsd: body.amountUsd ?? 5.0,
+        mode: body.mode || "instant",
+        minVolumeUsd: body.minVolumeUsd ?? 0,
+        maxUses: body.maxUses ?? 25,
+        note: body.note || "",
+      });
+      return sendJson(res, 200, { ok: true, bonus });
+    }
+
+    if (url.pathname === "/api/king/admin/toggle-bonus" && req.method === "POST") {
+      if (!verifyKingAdminKey(req.headers["x-king-admin-key"])) {
+        return sendJson(res, 401, { error: "Invalid admin key." });
+      }
+      const body = await readJson(req);
+      const bonus = toggleBonusCode(body.code, Boolean(body.active));
+      return sendJson(res, 200, { ok: true, bonus });
+    }
+
+    if (url.pathname === "/api/king/admin/mark-bonus-paid" && req.method === "POST") {
+      if (!verifyKingAdminKey(req.headers["x-king-admin-key"])) {
+        return sendJson(res, 401, { error: "Invalid admin key." });
+      }
+      const body = await readJson(req);
+      const claim = markBonusClaimPaid(String(body.claimId || ""), {
+        txHash: body.txHash || null,
+        status: body.status || "PAID",
+      });
+      return sendJson(res, 200, { ok: true, claim });
+    }
+
+    if (url.pathname === "/api/king/redeem" && req.method === "POST") {
+      const body = await readJson(req);
+      const redeemed = redeemKingCode(body.code, body.userId);
+      const liveAccount = await fetchLighterAccountByIndex(redeemed.slot.lighterAccountIndex).catch(() => ({
+        found: true,
+        accountIndex: redeemed.slot.lighterAccountIndex,
+        collateral: redeemed.slot.allocatedUsd,
+        available: redeemed.slot.allocatedUsd,
+        positions: [],
+      }));
+      return sendJson(res, 200, {
+        ok: true,
+        sessionToken: redeemed.sessionToken,
+        slot: redeemed.slot,
+        account: liveAccount,
+      });
+    }
+
+    if (url.pathname === "/api/king/account" && req.method === "GET") {
+      const creds = getKingCredentialsByToken(req.headers["x-king-session"]);
+      if (!creds) return sendJson(res, 401, { error: "Sponsored session expired or revoked." });
+      const account = await fetchLighterAccountByIndex(creds.accountIndex);
+      return sendJson(res, 200, {
+        ok: true,
+        slot: {
+          code: creds.code,
+          slotNum: creds.slotNum,
+          label: creds.label,
+          lighterAccountIndex: creds.accountIndex,
+          allocatedUsd: creds.allocatedUsd,
+          withdrawalsBlocked: true,
+          custody: "ADMIN_VAULT",
+        },
+        account,
+      });
+    }
+
+    if (url.pathname === "/api/king/execute" && req.method === "POST") {
+      const creds = getKingCredentialsByToken(req.headers["x-king-session"]);
+      if (!creds) return sendJson(res, 401, { error: "Sponsored session expired or revoked." });
+      const body = await readJson(req);
+      const parsed = await runLighterExecute({
+        accIdx: creds.accountIndex,
+        keyIdx: creds.apiKeyIndex,
+        pk: creds.apiPrivateKey,
+        symbol: body.symbol,
+        side: body.side,
+        leverage: body.leverage,
+        size: body.size,
+        slPx: body.slPx,
+        tpPx: body.tpPx,
+        splitEntry: body.splitEntry,
+        splitLimitPx: body.splitLimitPx,
+      });
+      return sendJson(res, parsed.ok ? 200 : 400, parsed);
+    }
+
+    if (url.pathname === "/api/king/close" && req.method === "POST") {
+      const creds = getKingCredentialsByToken(req.headers["x-king-session"]);
+      if (!creds) return sendJson(res, 401, { error: "Sponsored session expired or revoked." });
+      const body = await readJson(req);
+      const parsed = await runLighterClose({
+        accIdx: creds.accountIndex,
+        keyIdx: creds.apiKeyIndex,
+        pk: creds.apiPrivateKey,
+        symbol: body.symbol,
+        side: body.side,
+        size: body.size,
+      });
+      return sendJson(res, parsed.ok ? 200 : 400, parsed);
+    }
+
+    if (url.pathname === "/api/king/ratchet-be" && req.method === "POST") {
+      const creds = getKingCredentialsByToken(req.headers["x-king-session"]);
+      if (!creds) return sendJson(res, 401, { error: "Sponsored session expired or revoked." });
+      const body = await readJson(req);
+      const parsed = await runLighterRatchetBe({
+        accIdx: creds.accountIndex,
+        keyIdx: creds.apiKeyIndex,
+        pk: creds.apiPrivateKey,
+        symbol: body.symbol,
+        side: body.side,
+        slPx: body.slPx,
+        tpPx: body.tpPx,
+      });
+      return sendJson(res, parsed.ok ? 200 : 400, parsed);
+    }
+
+    // ─── /bonus USER-CUSTODY $5.00 ONBOARDING BONUS (Sybil-Proof · Direct to User Wallet) ───
+    if (url.pathname === "/api/bonus/status" && req.method === "GET") {
+      const wallet = String(url.searchParams.get("wallet") || "").trim();
+      const claim = wallet ? getBonusClaimByWallet(wallet) : null;
+      return sendJson(res, 200, {
+        ok: true,
+        claim,
+        promoVaultReady: /^0x[a-fA-F0-9]{64}$/.test(String(process.env.PROMO_VAULT_BASE_PK || "").trim()),
+      });
+    }
+
+    if (url.pathname === "/api/bonus/claim" && req.method === "POST") {
+      const body = await readJson(req);
+      const ip = clientIp(req);
+      let claim = claimBonusCode({
+        code: body.code,
+        walletAddress: body.walletAddress,
+        userId: body.userId,
+        ip,
+      });
+
+      const payout = await dispatchPromoBonusUsdc(claim.walletAddress, claim.amountUsd);
+      if (payout.dispatched && payout.txHash) {
+        claim = markBonusClaimPaid(claim.id, {
+          txHash: payout.txHash,
+          destinationAddress: payout.destinationAddress,
+          status: "PAID",
+        });
+      }
+
+      return sendJson(res, 200, {
+        ok: true,
+        claim,
+        dispatched: Boolean(payout.dispatched),
+        note: payout.dispatched
+          ? `$${claim.amountUsd.toFixed(2)} USDC sent directly to your wallet on Base.`
+          : payout.reason,
+      });
     }
 
     // ─── Non-Custodial Lighter Account Reader ───
@@ -1505,13 +1906,13 @@ asyncio.run(main())
 });
 
 server.listen(PORT, "0.0.0.0", () => {
-  console.log(`[SnapPerp] Live on http://0.0.0.0:${PORT} (5-Pillar Quant v5.1 · SWR Zero-Latency · 18 Assets · SQLite WAL)`);
+  console.log(`[SnapPerp] Live on http://0.0.0.0:${PORT} (5-Pillar Quant v6.0 · 45 Markets · 360 Variants · /king & /bonus · SQLite WAL)`);
   // Background pre-warm so EVERY phone & desktop request hits warm RAM cache in <5ms!
   void refreshFastMids().catch(() => {});
   void computeUnifiedWalls().catch(() => {});
-  for (const sym of ["BTC", "HYPE", "XAU", "NVDA"]) {
+  for (const sym of ["BTC", "ETH", "SOL", "XAU", "NVDA"]) {
     void fetchCandles(sym, "5m").catch(() => {});
   }
   setInterval(() => void refreshFastMids().catch(() => {}), 2500);
-  setInterval(() => void computeUnifiedWalls().catch(() => {}), 10_000);
+  setInterval(() => void computeUnifiedWalls().catch(() => {}), 15_000);
 });

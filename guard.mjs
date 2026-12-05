@@ -27,8 +27,8 @@ const LIMITS = {
 };
 
 export function routeClass(method, path) {
-  if (path.startsWith("/api/auth")) return "auth";
-  if (path.startsWith("/api/lighter/")) return "relay";
+  if (path.startsWith("/api/auth") || path.startsWith("/api/bonus") || path.startsWith("/api/king/admin") || path === "/api/king/redeem") return "auth";
+  if (path.startsWith("/api/lighter/") || path.startsWith("/api/king/")) return "relay";
   if (method !== "GET") return "write";
   return "read";
 }

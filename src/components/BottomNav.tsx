@@ -1,4 +1,4 @@
-export type AppTab = "cards" | "live" | "tables" | "wins" | "wallet";
+export type AppTab = "cards" | "live" | "tables" | "wins" | "wallet" | "access";
 
 const TABS: Array<{ id: AppTab; label: string; icon: JSX.Element }> = [
   {
