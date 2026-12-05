@@ -58,7 +58,7 @@ export default function BottomNav({
   return (
     <nav
       className="fixed left-3 right-3 bottom-3.5 mx-auto max-w-[430px] h-[64px] bg-night rounded-[22px] flex items-center justify-around z-30 border-2 border-night dark:border-line/30 lg:hidden"
-      style={{ boxShadow: "0 10px 26px rgba(43, 33, 24, 0.34)" }}
+      style={{ boxShadow: "0 10px 26px rgba(22, 18, 43, 0.34)" }}
       aria-label="Main navigation"
     >
       {TABS.map((t) => {
@@ -69,7 +69,7 @@ export default function BottomNav({
             onClick={() => setTab(t.id)}
             aria-current={on ? "page" : undefined}
             className={`relative flex flex-col items-center gap-0.5 text-[11px] font-extrabold min-w-12 min-h-11 justify-center bg-transparent border-0 transition-transform active:scale-95 ${
-              on ? "text-lemon" : "text-[#D9C7AE] hover:text-white"
+              on ? "text-lemon" : "text-[#CFC8F0] hover:text-white"
             }`}
           >
             <svg

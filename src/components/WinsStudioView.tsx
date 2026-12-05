@@ -198,7 +198,7 @@ export default function WinsStudioView({
           </div>
         </div>
 
-        <div className="w-full border-t-2 border-dashed border-ink/25 my-1" />
+        <div className="w-full border-t-2 border-dashed border-[#BDB3E6] my-1" />
 
         <div className="w-full grid grid-cols-2 gap-2">
           {[
@@ -283,7 +283,7 @@ export default function WinsStudioView({
 
       {!sharedSnap && scopedTrades.length > 1 && (
         <div className="pt-0.5">
-          <div className="text-xs font-extrabold text-[#D9C7AE] mb-2">Pick another receipt</div>
+          <div className="text-xs font-extrabold text-[#C9C2E8] mb-2">Pick another receipt</div>
           <div className="flex gap-2 overflow-x-auto no-scrollbar pb-1">
             {scopedTrades.slice(0, 12).map((t) => {
               const selected = t.id === activeTrade.id;

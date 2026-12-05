@@ -15,7 +15,7 @@ const tree = PRIVY_APP_ID ? (
       loginMethods: ["email", "google", "telegram", "wallet"],
       appearance: {
         theme: "light",
-        accentColor: "#2B2118",
+        accentColor: "#16122B",
         walletChainType: "ethereum-only",
       },
       embeddedWallets: {

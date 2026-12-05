@@ -49,7 +49,7 @@ function chartTheme() {
   const dark = document.documentElement.classList.contains("dark");
   return dark
     ? { bg: "#2A201A", text: "#C9B49A", grid: "rgba(255,243,223,0.06)", ink: "#FFF3DF", border: "rgba(255,243,223,0.16)", candleEdge: "#120D0A" }
-    : { bg: "#FFFDF8", text: "#7A6652", grid: "rgba(43,33,24,0.065)", ink: "#2B2118", border: "rgba(43,33,24,0.16)", candleEdge: "#2B2118" };
+    : { bg: "#FAF8FF", text: "#56507A", grid: "rgba(22,18,43,0.065)", ink: "#16122B", border: "rgba(22,18,43,0.16)", candleEdge: "#16122B" };
 }
 
 export default function CandleChart({
@@ -114,7 +114,7 @@ export default function CandleChart({
         horzLines: { color: th.grid },
       },
       crosshair: {
-        vertLine: { color: th.ink, width: 1, style: LineStyle.Dashed, labelBackgroundColor: "#2B2118" },
+        vertLine: { color: th.ink, width: 1, style: LineStyle.Dashed, labelBackgroundColor: "#16122B" },
         horzLine: { color: th.ink, width: 1, style: LineStyle.Dashed, labelBackgroundColor: "#FFE45C" },
       },
       rightPriceScale: {
@@ -378,7 +378,7 @@ export default function CandleChart({
       priceLinesRef.current.push(
         series.createPriceLine({
           price: entryPx,
-          color: "#7A6652",
+          color: "#56507A",
           lineWidth: 1,
           lineStyle: LineStyle.Dotted,
           axisLabelVisible: false,

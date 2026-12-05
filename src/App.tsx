@@ -96,7 +96,7 @@ import { PRACTICE_WINS_TO_UNLOCK, TiltPause, lessonFor, practiceWins, tiltPauseU
 import { outfitForLevel } from "./components/Teddy";
 import { getLevelInfo } from "./lib/paper-engine";
 
-const CONFETTI_COLORS = ["#3DDC97", "#FFE45C", "#97FCE4", "#FF7A7A", "#FFC94A", "#FFB38A"];
+const CONFETTI_COLORS = ["#3DDC97", "#FFE45C", "#97FCE4", "#FF7A7A", "#E4DBFF"];
 const HAS_PRIVY = Boolean(import.meta.env.VITE_PRIVY_APP_ID);
 
 export function App() {

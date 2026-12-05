@@ -4,27 +4,27 @@
 
 /* SnapPerp Neo-Cute Web3 Sticker Design System (inspired by Teddy Scalps) */
 :root {
-  --c-ground: 255 248 236;
+  --c-ground: 241 236 255;
   --c-card: 255 255 255;
-  --c-night: 43 33 24;
-  --c-ink: 43 33 24;
-  --c-line: 43 33 24;
-  --c-shadow: 43 33 24;
-  --c-muted: 122 102 82;
-  --c-lilac: 255 239 207;
-  --c-lilac-deep: 251 221 166;
+  --c-night: 22 18 43;
+  --c-ink: 22 18 43;
+  --c-line: 22 18 43;
+  --c-shadow: 22 18 43;
+  --c-muted: 86 80 122;
+  --c-lilac: 228 219 255;
+  --c-lilac-deep: 212 199 255;
   --c-aqua: 151 252 228;
-  --c-lemon: 255 201 74;
+  --c-lemon: 255 228 92;
   --c-long: 61 220 151;
-  --c-long-tint: 205 247 226;
+  --c-long-tint: 195 248 226;
   --c-long-ink: 20 107 76;
-  --c-short: 255 138 122;
-  --c-short-tint: 255 222 214;
+  --c-short: 255 122 122;
+  --c-short-tint: 255 214 214;
   --c-short-ink: 158 58 46;
   --c-ice: 210 244 255;
   --c-honey: 201 143 90;
   --c-peach: 255 224 194;
-  --c-dots: 43 33 24;
+  --c-dots: 22 18 43;
   color-scheme: light;
 }
 

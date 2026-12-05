@@ -54,20 +54,20 @@ export function ThemeToggle({ theme, onToggle }: { theme: Theme; onToggle: () =>
         >
           {dark ? (
             <svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true">
-              <path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z" fill="#FFE45C" stroke="#2B2118" strokeWidth="1.8" strokeLinejoin="round" />
-              <circle cx="11" cy="13" r="1" fill="#2B2118" />
-              <circle cx="15" cy="15.5" r="1" fill="#2B2118" />
+              <path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z" fill="#FFE45C" stroke="#16122B" strokeWidth="1.8" strokeLinejoin="round" />
+              <circle cx="11" cy="13" r="1" fill="#16122B" />
+              <circle cx="15" cy="15.5" r="1" fill="#16122B" />
               <path d="M18.5 3.5l.5 1.3 1.3.5-1.3.5-.5 1.3-.5-1.3-1.3-.5 1.3-.5z" fill="#97FCE4" />
             </svg>
           ) : (
             <svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true">
-              <g stroke="#2B2118" strokeWidth="1.8" strokeLinecap="round">
+              <g stroke="#16122B" strokeWidth="1.8" strokeLinecap="round">
                 <path d="M12 1.8v2.4M12 19.8v2.4M1.8 12h2.4M19.8 12h2.4M4.8 4.8l1.7 1.7M17.5 17.5l1.7 1.7M4.8 19.2l1.7-1.7M17.5 6.5l1.7-1.7" />
               </g>
-              <circle cx="12" cy="12" r="5.6" fill="#FFE45C" stroke="#2B2118" strokeWidth="1.8" />
-              <path d="M9.8 12.6q2.2 2 4.4 0" stroke="#2B2118" strokeWidth="1.5" fill="none" strokeLinecap="round" />
-              <circle cx="10" cy="10.8" r=".9" fill="#2B2118" />
-              <circle cx="14" cy="10.8" r=".9" fill="#2B2118" />
+              <circle cx="12" cy="12" r="5.6" fill="#FFE45C" stroke="#16122B" strokeWidth="1.8" />
+              <path d="M9.8 12.6q2.2 2 4.4 0" stroke="#16122B" strokeWidth="1.5" fill="none" strokeLinecap="round" />
+              <circle cx="10" cy="10.8" r=".9" fill="#16122B" />
+              <circle cx="14" cy="10.8" r=".9" fill="#16122B" />
             </svg>
           )}
         </motion.span>
