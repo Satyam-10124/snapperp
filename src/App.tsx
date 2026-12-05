@@ -65,6 +65,7 @@ import { startHyperliquidLiveStream } from "./lib/live-ws";
 import { startLighterLiveStream, type LighterMarkTick } from "./lib/lighter-ws";
 import {
   buildWalletClient,
+  checkPrivyOriginAllowed,
   connectInjectedWallet,
   connectWalletConnect,
   disconnectWalletSession,
@@ -72,6 +73,7 @@ import {
   initWalletDiscovery,
   resetWalletCache,
   restoreWalletSession,
+  resumeWalletConnectRelay,
   type ConnectedWalletSession,
   type DiscoveredWallet,
 } from "./lib/wallet";
@@ -109,7 +111,8 @@ import {
 } from "./lib/king-bonus";
 
 const CONFETTI_COLORS = ["#3DDC97", "#FFE45C", "#97FCE4", "#FF7A7A", "#E4DBFF"];
-const HAS_PRIVY = Boolean(import.meta.env.VITE_PRIVY_APP_ID);
+const PRIVY_APP_ID = (import.meta.env.VITE_PRIVY_APP_ID as string | undefined) || "";
+const HAS_PRIVY = Boolean(PRIVY_APP_ID);
 
 export function App() {
   const initialRoute = useMemo<"king" | "bonus" | null>(() => {
@@ -128,6 +131,18 @@ export function App() {
     loadSavedKingSession()
   );
   const [kingAccount, setKingAccount] = useState<LiveLighterAccountState | null>(null);
+  const [privyOriginAllowed, setPrivyOriginAllowed] = useState(false);
+
+  useEffect(() => {
+    if (!PRIVY_APP_ID) return;
+    let alive = true;
+    checkPrivyOriginAllowed(PRIVY_APP_ID).then((ok) => {
+      if (alive) setPrivyOriginAllowed(ok);
+    });
+    return () => {
+      alive = false;
+    };
+  }, []);
   const isSponsored = Boolean(kingSession);
 
   const [mode, setMode] = useState<"PAPER" | "LIVE">(() => {
@@ -587,8 +602,13 @@ export function App() {
     };
 
     const onVisibility = () => {
-      if (document.visibilityState === "visible" && currentSession.address) {
-        void refreshAccountAndChains(currentSession.address);
+      if (document.visibilityState === "visible") {
+        if (currentSession.connector === "walletconnect") {
+          resumeWalletConnectRelay();
+        }
+        if (currentSession.address) {
+          void refreshAccountAndChains(currentSession.address);
+        }
       }
     };
 
@@ -755,6 +775,8 @@ export function App() {
 
   async function handleSelectWalletConnect() {
     setBusyAction("connect");
+    // Close our sheet before WalletConnect's modal opens so iOS Safari never stacks two fixed modals
+    setConnectModalOpen(false);
     try {
       const sess = await connectWalletConnect();
       await finalizeWalletConnect(sess);
@@ -2195,7 +2217,7 @@ export function App() {
           open={connectModalOpen}
           onClose={() => setConnectModalOpen(false)}
           discoveredWallets={discoveredWallets}
-          privyAvailable={HAS_PRIVY}
+          privyAvailable={HAS_PRIVY && privyOriginAllowed}
           privyReady={Boolean(privyControls?.ready)}
           privyAuthenticated={Boolean(privyControls?.authenticated)}
           busy={busyAction === "connect"}

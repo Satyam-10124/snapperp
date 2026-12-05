@@ -150,7 +150,7 @@ export default function WalletConnectModal({
                 {busy ? "Opening WalletConnect…" : "WalletConnect (Mobile & QR)"}
               </div>
               <div className="text-[10.5px] font-extrabold text-ink/80">
-                MetaMask · Rabby · Phantom · Trust · Rainbow · Coinbase
+                Zerion · MetaMask · Rabby · Phantom · Trust · Coinbase
               </div>
             </div>
           </div>
@@ -161,7 +161,7 @@ export default function WalletConnectModal({
           <div className="text-[10.5px] font-extrabold text-muted flex items-center gap-1.5">
             <Smartphone className="w-3.5 h-3.5" /> Or open directly inside your wallet app:
           </div>
-          <div className="grid grid-cols-3 gap-1.5">
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
             <a
               href={`https://metamask.app.link/dapp/${hostNoProto}`}
               target="_blank"
@@ -185,6 +185,14 @@ export default function WalletConnectModal({
               className="py-1.5 px-2 rounded-xl bg-ground border border-ink text-center text-[11px] font-extrabold hover:bg-ice transition-colors inline-flex items-center justify-center gap-1"
             >
               Coinbase <ExternalLink className="w-2.5 h-2.5" />
+            </a>
+            <a
+              href={`https://link.trustwallet.com/open_url?coin_id=60&url=${encodeURIComponent(currentHostUrl)}`}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="py-1.5 px-2 rounded-xl bg-ground border border-ink text-center text-[11px] font-extrabold hover:bg-aqua transition-colors inline-flex items-center justify-center gap-1"
+            >
+              Trust <ExternalLink className="w-2.5 h-2.5" />
             </a>
           </div>
         </div>

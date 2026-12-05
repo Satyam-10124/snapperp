@@ -26,15 +26,86 @@ export interface ConnectedWalletSession {
 }
 
 const SESSION_META_KEY = "snapperp_wallet_session_v2";
+const WC_PID_MARKER_KEY = "snapperp_wc_pid_v2";
 const APP_URL =
   (import.meta.env.VITE_APP_URL as string | undefined) ||
   (typeof window !== "undefined" ? window.location.origin : "https://snapperp.tech");
 
+// Verified Reown / WalletConnect Cloud Project ID (tested live against relay.walletconnect.org & explorer-api)
 export const WC_PROJECT_ID =
   (import.meta.env.VITE_WC_PROJECT_ID as string | undefined) ||
-  "3fcc6bba6f1de962d911bb5b5c3dba68";
+  "a64121febd4fccadb7f6984e35705a1f";
 
 let wcProviderSingleton: any = null;
+let wcVisibilityListenerBound = false;
+
+/**
+ * Checks whether the current browser origin is whitelisted in the configured Privy app.
+ * Prevents users from hitting a 403 invalid_origin screen while still auto-enabling the
+ * exact second https://snapperp.tech is added in Privy Dashboard (zero redeploy needed).
+ */
+export async function checkPrivyOriginAllowed(appId: string): Promise<boolean> {
+  if (!appId || typeof window === "undefined") return false;
+  try {
+    const res = await fetch(`https://auth.privy.io/api/v1/apps/${encodeURIComponent(appId)}`, {
+      headers: { "privy-app-id": appId },
+    });
+    if (!res.ok) return false;
+    const data = (await res.json()) as { allowed_domains?: string[] };
+    const domains = Array.isArray(data?.allowed_domains) ? data.allowed_domains : [];
+    if (domains.length === 0) return true;
+    const origin = window.location.origin.toLowerCase();
+    const host = window.location.hostname.toLowerCase();
+    return domains.some((d) => {
+      const clean = String(d || "").trim().toLowerCase().replace(/\/+$/, "");
+      if (!clean) return false;
+      if (clean === "*" || clean === origin || clean === host) return true;
+      if (clean.startsWith("*.")) {
+        const suffix = clean.slice(1);
+        return host.endsWith(suffix);
+      }
+      return false;
+    });
+  } catch {
+    return false;
+  }
+}
+
+/** Gently wakes up the WalletConnect v2 relay WebSocket when iOS Safari returns from Zerion/MetaMask/Rabby. */
+export function resumeWalletConnectRelay(): void {
+  try {
+    const relayer = wcProviderSingleton?.signer?.client?.core?.relayer;
+    if (!relayer) return;
+    if (relayer.connected === false && typeof relayer.restartTransport === "function") {
+      void relayer.restartTransport().catch(() => {});
+    }
+  } catch {
+    // ignore
+  }
+}
+
+function bindWcVisibilityWakeup(): void {
+  if (typeof document === "undefined" || wcVisibilityListenerBound) return;
+  wcVisibilityListenerBound = true;
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") {
+      resumeWalletConnectRelay();
+    }
+  });
+}
+
+function purgeStaleProjectCacheIfNeeded(): void {
+  if (typeof window === "undefined") return;
+  try {
+    const prev = localStorage.getItem(WC_PID_MARKER_KEY);
+    if (prev !== WC_PROJECT_ID) {
+      resetWalletCache();
+      localStorage.setItem(WC_PID_MARKER_KEY, WC_PROJECT_ID);
+    }
+  } catch {
+    // ignore
+  }
+}
 
 const discoveredMap = new Map<string, DiscoveredWallet>();
 let eip6963Initialized = false;
@@ -167,30 +238,42 @@ export async function connectInjectedWallet(wallet?: DiscoveredWallet): Promise<
 function detectLegacyWalletName(): string {
   const eth = window.ethereum as any;
   if (!eth) return "Wallet";
+  if (eth.isZerion) return "Zerion";
   if (eth.isRabby) return "Rabby";
   if (eth.isPhantom) return "Phantom";
+  if (eth.isRainbow) return "Rainbow";
   if (eth.isCoinbaseWallet) return "Coinbase Wallet";
   if (eth.isTrust || eth.isTrustWallet) return "Trust Wallet";
+  if (eth.isOkxWallet || eth.isOKExWallet) return "OKX Wallet";
   if (eth.isMetaMask) return "MetaMask";
   return "Browser Wallet";
 }
 
 async function initFreshWalletConnectProvider(): Promise<any> {
+  purgeStaleProjectCacheIfNeeded();
+  bindWcVisibilityWakeup();
   const mod = await import("@walletconnect/ethereum-provider");
   const EthereumProvider = mod.EthereumProvider || (mod as any).default;
-  // Use optionalChains ONLY so EVERY mobile wallet (MetaMask, Rabby, Phantom, Trust, Rainbow, Coinbase)
-  // connects in 1 tap regardless of whether Arbitrum is currently enabled in their app!
+  // Use optionalChains ONLY + explicit reliable RPC map + PNG icon so Zerion, MetaMask,
+  // Rabby, Phantom, Trust, Rainbow, and Coinbase pair cleanly in 1 tap on iOS & Android.
   const provider = await EthereumProvider.init({
     projectId: WC_PROJECT_ID,
     optionalChains: [1, 42161, 8453],
+    rpcMap: {
+      1: "https://ethereum-rpc.publicnode.com",
+      42161: "https://arb1.arbitrum.io/rpc",
+      8453: "https://mainnet.base.org",
+    },
     optionalMethods: [
       "eth_sendTransaction",
       "personal_sign",
       "eth_signTypedData",
+      "eth_signTypedData_v3",
       "eth_signTypedData_v4",
       "wallet_switchEthereumChain",
       "wallet_addEthereumChain",
     ],
+    optionalEvents: ["chainChanged", "accountsChanged"],
     showQrModal: true,
     qrModalOptions: {
       themeMode: "light",
@@ -204,7 +287,7 @@ async function initFreshWalletConnectProvider(): Promise<any> {
       name: "SnapPerp",
       description: "0%-Fee Perp Trading Desk on Lighter & Hyperliquid",
       url: APP_URL,
-      icons: [`${APP_URL}/favicon.svg`],
+      icons: [`${APP_URL}/favicon.png`],
     },
   });
   wcProviderSingleton = provider;
