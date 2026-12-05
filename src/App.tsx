@@ -2290,6 +2290,8 @@ export function App() {
               fontWeight: 800,
               color: "#16122B",
               background: "#FFFFFF",
+              maxWidth: 360,
+              wordBreak: "break-word",
             },
           }}
         />

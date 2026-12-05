@@ -167,6 +167,7 @@ export async function executeRealLighterScalp(
       side: plan.market.side,
       size: plan.size,
       leverage: plan.leverage,
+      entryPx: plan.entryPx,
       slPx: plan.slPx,
       tpPx: plan.tpPx,
       splitEntry: plan.useSplitExecution,
