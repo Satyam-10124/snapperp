@@ -249,15 +249,11 @@ export async function fetchRealHlAccount(
   const positions: LiveHlPosition[] = [];
   let totalUpnl = 0;
 
-  const xyzDisplayMap: Record<string, string> = {
-    "xyz:GOLD": "XAU",
-    "xyz:SILVER": "XAG",
-    "xyz:NVDA": "NVDA",
-    "xyz:TSLA": "TSLA",
-    "xyz:PLTR": "PLTR",
-    "xyz:COIN": "COIN",
-    "xyz:MSTR": "MSTR",
-    "xyz:AAPL": "AAPL",
+  const mapDisplayCoin = (rawCoin: string): string => {
+    if (rawCoin === "xyz:GOLD") return "XAU";
+    if (rawCoin === "xyz:SILVER") return "XAG";
+    if (rawCoin.startsWith("xyz:")) return rawCoin.slice(4);
+    return rawCoin;
   };
 
   const ingestPositions = (apList: any[]) => {
@@ -266,7 +262,7 @@ export async function fetchRealHlAccount(
       const szi = Number(p.szi || 0);
       if (szi === 0) continue;
       const rawCoin = String(p.coin || "");
-      const displayCoin = xyzDisplayMap[rawCoin] || rawCoin;
+      const displayCoin = mapDisplayCoin(rawCoin);
       const entryPx = Number(p.entryPx || 0);
       const markPx = mids[displayCoin] || mids[rawCoin] || entryPx;
       const uPnL = Number(p.unrealizedPnl || 0);

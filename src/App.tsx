@@ -64,11 +64,13 @@ import {
 import { startHyperliquidLiveStream } from "./lib/live-ws";
 import { startLighterLiveStream, type LighterMarkTick } from "./lib/lighter-ws";
 import {
+  buildWalletClient,
   connectInjectedWallet,
   connectWalletConnect,
   disconnectWalletSession,
   getDiscoveredWallets,
   initWalletDiscovery,
+  resetWalletCache,
   restoreWalletSession,
   type ConnectedWalletSession,
   type DiscoveredWallet,
@@ -532,16 +534,16 @@ export function App() {
     return () => stopDiscovery();
   }, [applySession, refreshAccountAndChains, refreshGlobalTables]);
 
-  // Listen for live account switches / disconnects on active EIP-1193 provider
+  // Listen for live account switches / disconnects on active EIP-1193 provider (mobile Safari background-safe!)
   useEffect(() => {
     if (!walletSession) return;
     const currentSession = walletSession;
     const prov = currentSession.provider;
-    if (!prov?.on) return;
 
     const onAccountsChanged = async (accounts: unknown) => {
       const list = Array.isArray(accounts) ? (accounts as string[]) : [];
       if (!list.length) {
+        if (currentSession.connector === "walletconnect" && prov.session) return;
         setWalletSession(null);
         setHlAccount(null);
         setLighterAccount(null);
@@ -550,16 +552,10 @@ export function App() {
       }
       const nextAddr = list[0] as Address;
       if (nextAddr.toLowerCase() === currentSession.address.toLowerCase()) return;
-      const { createWalletClient, custom } = await import("viem");
-      const { arbitrum } = await import("viem/chains");
       const nextSession: ConnectedWalletSession = {
         ...currentSession,
         address: nextAddr,
-        walletClient: createWalletClient({
-          account: nextAddr,
-          chain: arbitrum,
-          transport: custom(prov as any),
-        }),
+        walletClient: buildWalletClient(nextAddr, prov),
       };
       setWalletSession(nextSession);
       const synced = await syncDbSession({
@@ -571,18 +567,34 @@ export function App() {
       toast(`Switched wallet to ${shortAddr(nextAddr)}`);
     };
 
-    const onDisconnect = () => {
+    const onDisconnect = async () => {
+      // Mobile Safari often emits transient socket events when switching apps to MetaMask/Rabby — verify before logging out!
+      if (currentSession.connector === "walletconnect" && prov.session) return;
+      try {
+        const still = (await prov.request({ method: "eth_accounts" })) as string[];
+        if (Array.isArray(still) && still.length > 0) return;
+      } catch {
+        // confirm genuine disconnect
+      }
       setWalletSession(null);
       setHlAccount(null);
       setLighterAccount(null);
       setChainBalances(null);
     };
 
-    prov.on("accountsChanged", onAccountsChanged);
-    prov.on("disconnect", onDisconnect);
+    const onVisibility = () => {
+      if (document.visibilityState === "visible" && currentSession.address) {
+        void refreshAccountAndChains(currentSession.address);
+      }
+    };
+
+    prov?.on?.("accountsChanged", onAccountsChanged);
+    prov?.on?.("disconnect", onDisconnect);
+    document.addEventListener("visibilitychange", onVisibility);
     return () => {
-      prov.removeListener?.("accountsChanged", onAccountsChanged);
-      prov.removeListener?.("disconnect", onDisconnect);
+      prov?.removeListener?.("accountsChanged", onAccountsChanged);
+      prov?.removeListener?.("disconnect", onDisconnect);
+      document.removeEventListener("visibilitychange", onVisibility);
     };
   }, [walletSession, applySession, refreshAccountAndChains]);
 
@@ -1593,6 +1605,7 @@ export function App() {
     >
       {HAS_PRIVY && (
         <PrivySyncBridge
+          externalWalletActive={Boolean(walletSession && walletSession.connector !== "privy")}
           onControls={setPrivyControls}
           onPrivyWalletReady={handlePrivyWalletReady}
         />
@@ -2165,27 +2178,35 @@ export function App() {
           discoveredWallets={discoveredWallets}
           privyAvailable={HAS_PRIVY}
           privyReady={Boolean(privyControls?.ready)}
+          privyAuthenticated={Boolean(privyControls?.authenticated)}
           busy={busyAction === "connect"}
-          onPrivyLogin={(method) => {
+          onPrivyLogin={() => {
             if (!privyControls?.ready) {
-              toast("Privy is initializing… try again in a second or use WalletConnect!");
+              toast("Instant login is still initializing — try again in a second or use WalletConnect.");
               return;
             }
             setConnectModalOpen(false);
             try {
-              if (method === "google") {
-                privyControls.login({ loginMethods: ["google"] });
-              } else if (method === "email") {
-                privyControls.login({ loginMethods: ["email", "passkey", "apple"] });
+              if (privyControls.authenticated) {
+                void privyControls.ensureSession();
+                toast("Reconnecting your Privy wallet…");
               } else {
                 privyControls.login();
               }
             } catch (e: unknown) {
-              toast.error((e as Error)?.message || "Privy login failed — verify Google & snapperp.tech are enabled in Privy Dashboard.");
+              toast.error((e as Error)?.message || "Login prompt failed — try Reset cached wallet session.");
             }
           }}
           onSelectInjected={handleSelectInjected}
           onSelectWalletConnect={handleSelectWalletConnect}
+          onResetWalletCache={() => {
+            resetWalletCache();
+            if (privyControls?.authenticated) {
+              void privyControls.logout().catch(() => {});
+            }
+            setWalletSession(null);
+            toast.success("Wallet cache cleared — you can connect cleanly now.");
+          }}
         />
 
         {showOnboarding && (

@@ -1,11 +1,11 @@
 import { createWalletClient, custom, type Address, type WalletClient } from "viem";
-import { arbitrum } from "viem/chains";
 
 export interface Eip1193Provider {
   request: (args: { method: string; params?: unknown[] }) => Promise<unknown>;
   on?: (event: string, cb: (...args: unknown[]) => void) => void;
   removeListener?: (event: string, cb: (...args: unknown[]) => void) => void;
   disconnect?: () => Promise<void>;
+  session?: unknown;
 }
 
 export interface DiscoveredWallet {
@@ -20,7 +20,7 @@ export interface ConnectedWalletSession {
   address: Address;
   walletClient: WalletClient;
   provider: Eip1193Provider;
-  connector: "eip6963" | "injected" | "walletconnect";
+  connector: "eip6963" | "injected" | "walletconnect" | "privy";
   walletName: string;
   rdns?: string;
 }
@@ -30,14 +30,12 @@ const APP_URL =
   (import.meta.env.VITE_APP_URL as string | undefined) ||
   (typeof window !== "undefined" ? window.location.origin : "https://snapperp.tech");
 
-// WalletConnect Cloud / Reown Project ID (override with VITE_WC_PROJECT_ID in .env)
 export const WC_PROJECT_ID =
   (import.meta.env.VITE_WC_PROJECT_ID as string | undefined) ||
   "3fcc6bba6f1de962d911bb5b5c3dba68";
 
 let wcProviderSingleton: any = null;
 
-// EIP-6963 Multi-Wallet Discovery Registry
 const discoveredMap = new Map<string, DiscoveredWallet>();
 let eip6963Initialized = false;
 
@@ -72,10 +70,13 @@ export function getDiscoveredWallets(): DiscoveredWallet[] {
   return Array.from(discoveredMap.values());
 }
 
-function buildClient(address: Address, provider: Eip1193Provider): WalletClient {
+/**
+ * Chain-agnostic viem WalletClient: NEVER hardcodes Arbitrum so mobile wallets on Base or
+ * Ethereum Mainnet never throw ChainMismatchError when signing or bridging!
+ */
+export function buildWalletClient(address: Address, provider: Eip1193Provider): WalletClient {
   return createWalletClient({
     account: address,
-    chain: arbitrum,
     transport: custom(provider as any),
   });
 }
@@ -96,8 +97,26 @@ export function clearPersistedWalletMeta(): void {
   }
 }
 
+/** Clears stuck WalletConnect v2 pairings & cached session metadata cleanly on mobile/desktop. */
+export function resetWalletCache(): void {
+  clearPersistedWalletMeta();
+  wcProviderSingleton = null;
+  try {
+    const keysToDelete: string[] = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (k && (k.startsWith("wc@2:") || k.startsWith("W3M_") || k.startsWith("@w3m/"))) {
+        keysToDelete.push(k);
+      }
+    }
+    for (const k of keysToDelete) localStorage.removeItem(k);
+  } catch {
+    // ignore
+  }
+}
+
 function readPersistedSessionMeta(): {
-  connector: "eip6963" | "injected" | "walletconnect";
+  connector: "eip6963" | "injected" | "walletconnect" | "privy";
   walletName: string;
   rdns?: string;
   address?: string;
@@ -111,14 +130,24 @@ function readPersistedSessionMeta(): {
   }
 }
 
-/** Connect via a specific EIP-6963 browser wallet or fallback window.ethereum */
+/** Connect via a specific EIP-6963 browser wallet or fallback window.ethereum (MetaMask/Rabby/Phantom/Trust mobile browser) */
 export async function connectInjectedWallet(wallet?: DiscoveredWallet): Promise<ConnectedWalletSession> {
   const provider = wallet?.provider || (window.ethereum as Eip1193Provider | undefined);
   if (!provider) {
-    throw new Error("No browser wallet found. Use WalletConnect or open in MetaMask / Phantom app!");
+    throw new Error("No browser wallet detected. Use 1-Tap Email/Google Login or WalletConnect.");
   }
-  const accounts = (await provider.request({ method: "eth_requestAccounts" })) as string[];
-  if (!accounts?.length) throw new Error("Wallet connection rejected.");
+
+  let accounts: string[] = [];
+  try {
+    accounts = (await provider.request({ method: "eth_requestAccounts" })) as string[];
+  } catch (err: any) {
+    // Some mobile in-app browsers return eth_accounts even if eth_requestAccounts throws -32002 (pending)
+    if (err?.code === -32002) {
+      throw new Error("Wallet prompt is already open — check your wallet popup and approve.");
+    }
+    throw err;
+  }
+  if (!accounts?.length) throw new Error("Wallet connection cancelled.");
 
   const address = accounts[0] as Address;
   const connector = wallet ? "eip6963" : "injected";
@@ -127,7 +156,7 @@ export async function connectInjectedWallet(wallet?: DiscoveredWallet): Promise<
   persistSessionMeta({ connector, walletName, rdns: wallet?.rdns, address });
   return {
     address,
-    walletClient: buildClient(address, provider),
+    walletClient: buildWalletClient(address, provider),
     provider,
     connector,
     walletName,
@@ -136,59 +165,89 @@ export async function connectInjectedWallet(wallet?: DiscoveredWallet): Promise<
 }
 
 function detectLegacyWalletName(): string {
-  const eth = window.ethereum;
+  const eth = window.ethereum as any;
   if (!eth) return "Wallet";
   if (eth.isRabby) return "Rabby";
   if (eth.isPhantom) return "Phantom";
   if (eth.isCoinbaseWallet) return "Coinbase Wallet";
+  if (eth.isTrust || eth.isTrustWallet) return "Trust Wallet";
   if (eth.isMetaMask) return "MetaMask";
   return "Browser Wallet";
 }
 
-async function getOrInitWalletConnectProvider(): Promise<any> {
-  if (wcProviderSingleton) return wcProviderSingleton;
+async function initFreshWalletConnectProvider(): Promise<any> {
   const mod = await import("@walletconnect/ethereum-provider");
   const EthereumProvider = mod.EthereumProvider || (mod as any).default;
-  wcProviderSingleton = await EthereumProvider.init({
+  // Use optionalChains ONLY so EVERY mobile wallet (MetaMask, Rabby, Phantom, Trust, Rainbow, Coinbase)
+  // connects in 1 tap regardless of whether Arbitrum is currently enabled in their app!
+  const provider = await EthereumProvider.init({
     projectId: WC_PROJECT_ID,
-    chains: [42161], // Arbitrum One (Hyperliquid native chain)
-    optionalChains: [8453, 1], // Base + Mainnet for Relay deposits
+    optionalChains: [1, 42161, 8453],
+    optionalMethods: [
+      "eth_sendTransaction",
+      "personal_sign",
+      "eth_signTypedData",
+      "eth_signTypedData_v4",
+      "wallet_switchEthereumChain",
+      "wallet_addEthereumChain",
+    ],
     showQrModal: true,
     qrModalOptions: {
       themeMode: "light",
       themeVariables: {
-        "--wcm-accent-color": "#16122B",
+        "--wcm-accent-color": "#0B2F2A",
         "--wcm-background-color": "#F1ECFF",
         "--wcm-z-index": "9999",
       },
     },
     metadata: {
       name: "SnapPerp",
-      description: "Cute 1-Tap 3-DEX Perp Scalper on Hyperliquid & Lighter",
+      description: "0%-Fee Perp Trading Desk on Lighter & Hyperliquid",
       url: APP_URL,
-      icons: [`${APP_URL}/favicon.ico`],
+      icons: [`${APP_URL}/favicon.svg`],
     },
   });
-  return wcProviderSingleton;
+  wcProviderSingleton = provider;
+  return provider;
 }
 
-/** Connect via WalletConnect v2 (QR on desktop, native mobile wallet chooser on iOS/Android!) */
+async function getOrInitWalletConnectProvider(): Promise<any> {
+  if (wcProviderSingleton) return wcProviderSingleton;
+  return initFreshWalletConnectProvider();
+}
+
+/** Connect via WalletConnect v2 with automatic stale-session recovery on mobile Safari/Chrome */
 export async function connectWalletConnect(): Promise<ConnectedWalletSession> {
+  // If previous singleton had no live session, rebuild cleanly so cancelled modals never wedge!
+  if (wcProviderSingleton && !wcProviderSingleton.session) {
+    wcProviderSingleton = null;
+  }
   const wcProvider = await getOrInitWalletConnectProvider();
-  const accounts = (await wcProvider.enable()) as string[];
-  if (!accounts?.length) throw new Error("WalletConnect session cancelled.");
-  const address = accounts[0] as Address;
-  persistSessionMeta({ connector: "walletconnect", walletName: "WalletConnect", address });
-  return {
-    address,
-    walletClient: buildClient(address, wcProvider),
-    provider: wcProvider,
-    connector: "walletconnect",
-    walletName: "WalletConnect",
-  };
+  try {
+    const accounts = (await wcProvider.enable()) as string[];
+    if (!accounts?.length) throw new Error("WalletConnect cancelled.");
+    const address = accounts[0] as Address;
+    persistSessionMeta({ connector: "walletconnect", walletName: "WalletConnect", address });
+    return {
+      address,
+      walletClient: buildWalletClient(address, wcProvider),
+      provider: wcProvider,
+      connector: "walletconnect",
+      walletName: "WalletConnect",
+    };
+  } catch (err: any) {
+    // Cleanly reset wedged provider on cancel/expiry so next tap works immediately
+    wcProviderSingleton = null;
+    const msg = String(err?.message || "");
+    if (/expired|topic|proposal/i.test(msg)) {
+      resetWalletCache();
+      throw new Error("WalletConnect pairing expired — tap WalletConnect again for a fresh link.");
+    }
+    throw err;
+  }
 }
 
-/** Silently restores wallet session on page reload OR auto-connects inside mobile wallet browsers! */
+/** Silently restores wallet session on reload OR auto-connects inside mobile wallet browsers */
 export async function restoreWalletSession(): Promise<ConnectedWalletSession | null> {
   const meta = readPersistedSessionMeta();
 
@@ -199,18 +258,19 @@ export async function restoreWalletSession(): Promise<ConnectedWalletSession | n
         const address = wcProvider.accounts[0] as Address;
         return {
           address,
-          walletClient: buildClient(address, wcProvider),
+          walletClient: buildWalletClient(address, wcProvider),
           provider: wcProvider,
           connector: "walletconnect",
           walletName: "WalletConnect",
         };
       }
+      wcProviderSingleton = null;
       return null;
     }
 
-    // Give EIP-6963 browser extensions 180ms to announce themselves on cold reload
+    // Give EIP-6963 extensions & mobile wallet webviews 250ms to announce on cold boot
     window.dispatchEvent(new Event("eip6963:requestProvider"));
-    await new Promise((r) => setTimeout(r, 180));
+    await new Promise((r) => setTimeout(r, 250));
 
     let provider: Eip1193Provider | undefined;
     if (meta?.connector === "eip6963" && meta.rdns) {
@@ -221,15 +281,14 @@ export async function restoreWalletSession(): Promise<ConnectedWalletSession | n
     }
     if (!provider) return null;
 
-    // Works both when restoring prior session AND when opened inside MetaMask/Phantom/Rabby mobile browser!
     const accounts = (await provider.request({ method: "eth_accounts" })) as string[];
     if (!accounts?.length) return null;
     const address = accounts[0] as Address;
-    const connector = meta?.connector || "injected";
+    const connector = meta?.connector === "eip6963" ? "eip6963" : "injected";
     const walletName = meta?.walletName || detectLegacyWalletName();
     return {
       address,
-      walletClient: buildClient(address, provider),
+      walletClient: buildWalletClient(address, provider),
       provider,
       connector,
       walletName,
@@ -248,5 +307,9 @@ export async function disconnectWalletSession(session: ConnectedWalletSession | 
     }
   } catch {
     // ignore disconnect errors
+  } finally {
+    if (session?.connector === "walletconnect") {
+      wcProviderSingleton = null;
+    }
   }
 }

@@ -1,4 +1,4 @@
-import { X, Smartphone, QrCode, Wallet, ExternalLink, Sparkles } from "lucide-react";
+import { X, Smartphone, QrCode, Wallet, ExternalLink, Sparkles, RotateCcw } from "lucide-react";
 import type { DiscoveredWallet } from "../lib/wallet";
 import Teddy from "./Teddy";
 
@@ -8,20 +8,24 @@ export default function WalletConnectModal({
   discoveredWallets,
   privyAvailable,
   privyReady,
+  privyAuthenticated = false,
   busy,
   onPrivyLogin,
   onSelectInjected,
   onSelectWalletConnect,
+  onResetWalletCache,
 }: {
   open: boolean;
   onClose: () => void;
   discoveredWallets: DiscoveredWallet[];
   privyAvailable: boolean;
   privyReady: boolean;
+  privyAuthenticated?: boolean;
   busy: boolean;
-  onPrivyLogin: (method?: "google" | "email" | "all") => void;
+  onPrivyLogin: () => void;
   onSelectInjected: (wallet?: DiscoveredWallet) => Promise<void>;
   onSelectWalletConnect: () => Promise<void>;
+  onResetWalletCache?: () => void;
 }) {
   if (!open) return null;
 
@@ -43,9 +47,9 @@ export default function WalletConnectModal({
           <div className="flex items-center gap-2.5">
             <Teddy size={40} mood="happy" />
             <div>
-              <div className="font-display font-bold text-xl leading-none">Login / Connect</div>
+              <div className="font-display font-bold text-xl leading-none">Connect Wallet</div>
               <div className="text-[11px] font-extrabold text-muted mt-0.5">
-                Instant phone login · 100% non-custodial
+                Mobile &amp; desktop · 100% non-custodial
               </div>
             </div>
           </div>
@@ -58,42 +62,11 @@ export default function WalletConnectModal({
           </button>
         </div>
 
-        {/* HERO: Direct 1-Tap Phone Login (Google + Email / Passkey — auto-creates wallet!) */}
-        {privyAvailable && (
-          <div className="flex flex-col gap-2">
-            <div className="grid grid-cols-2 gap-2">
-              <button
-                disabled={busy || !privyReady}
-                onClick={() => onPrivyLogin("google")}
-                className="py-3 px-3 rounded-[18px] bg-lemon sticker press flex flex-col items-center justify-center gap-0.5 text-center"
-              >
-                <span className="font-display font-bold text-[14.5px] leading-tight">
-                  {privyReady ? "G  Google" : "Loading…"}
-                </span>
-                <span className="text-[10px] font-extrabold text-ink/75">1-Tap Account</span>
-              </button>
-              <button
-                disabled={busy || !privyReady}
-                onClick={() => onPrivyLogin("email")}
-                className="py-3 px-3 rounded-[18px] bg-long-tint sticker press flex flex-col items-center justify-center gap-0.5 text-center"
-              >
-                <span className="font-display font-bold text-[14.5px] leading-tight inline-flex items-center gap-1">
-                  <Sparkles className="w-3.5 h-3.5" /> Email / Passkey
-                </span>
-                <span className="text-[10px] font-extrabold text-long-ink">Auto Wallet · Phone</span>
-              </button>
-            </div>
-            <div className="text-[10px] font-bold text-muted text-center">
-              Zero seed phrases — auto-creates your non-custodial trading wallet.
-            </div>
-          </div>
-        )}
-
-        {/* Detected Browser / Extension Wallets (EIP-6963) */}
+        {/* 1. In-App Mobile Wallet / Browser Extension Wallets (Instant 1-Tap if detected!) */}
         {discoveredWallets.length > 0 ? (
           <div className="flex flex-col gap-2">
             <div className="text-[11px] font-extrabold text-muted uppercase tracking-wider px-1">
-              Browser Wallets
+              Detected Wallets (1-Tap)
             </div>
             {discoveredWallets.map((w) => (
               <button
@@ -114,8 +87,8 @@ export default function WalletConnectModal({
                   )}
                   <span className="font-display font-bold text-sm truncate">{w.name}</span>
                 </div>
-                <span className="text-[10.5px] font-extrabold px-2 py-0.5 rounded-full bg-long-tint text-long-ink border border-ink">
-                  Connect
+                <span className="text-[10.5px] font-extrabold px-2.5 py-0.5 rounded-full bg-long text-ink border border-ink">
+                  {busy ? "Connecting…" : "Connect"}
                 </span>
               </button>
             ))}
@@ -124,40 +97,69 @@ export default function WalletConnectModal({
           <button
             disabled={busy}
             onClick={() => onSelectInjected(undefined)}
-            className="w-full h-12 py-2.5 px-4 rounded-[16px] bg-white sticker-sm press flex items-center justify-between"
+            className="w-full h-12 py-2.5 px-4 rounded-[16px] bg-long sticker-sm press flex items-center justify-between"
           >
-            <span className="font-display font-bold text-sm inline-flex items-center gap-2">
-              <Wallet className="w-4 h-4" /> Browser Wallet
+            <span className="font-display font-bold text-sm inline-flex items-center gap-2 text-ink">
+              <Wallet className="w-4 h-4" /> Connect Browser Wallet
             </span>
-            <span className="text-[10.5px] font-extrabold px-2 py-0.5 rounded-full bg-long-tint text-long-ink border border-ink">
-              Detected
+            <span className="text-[10.5px] font-extrabold px-2 py-0.5 rounded-full bg-white text-ink border border-ink">
+              {busy ? "Connecting…" : "1-Tap"}
             </span>
           </button>
         ) : null}
 
-        {/* WalletConnect v2 SDK */}
+        {/* 2. Instant Mobile Phone Account (Email / Google / Passkey via Privy — zero popups!) */}
+        {privyAvailable && (
+          <button
+            disabled={busy || !privyReady}
+            onClick={onPrivyLogin}
+            className="w-full py-3 px-4 rounded-[18px] bg-lemon sticker press flex items-center justify-between gap-3 text-left"
+          >
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className="w-9 h-9 rounded-xl bg-white border-2 border-ink flex items-center justify-center shrink-0">
+                <Sparkles className="w-4 h-4 text-ink" />
+              </div>
+              <div className="min-w-0">
+                <div className="font-display font-bold text-[14.5px] leading-tight text-ink">
+                  {!privyReady
+                    ? "Loading instant login…"
+                    : privyAuthenticated
+                      ? "Reconnect Privy Wallet"
+                      : "Instant Login (Email / Google / Passkey)"}
+                </div>
+                <div className="text-[10.5px] font-extrabold text-ink/75">
+                  Best on mobile Safari &amp; Chrome · auto-creates wallet
+                </div>
+              </div>
+            </div>
+          </button>
+        )}
+
+        {/* 3. WalletConnect v2 (Optional-Chain Mode — works with EVERY mobile wallet!) */}
         <button
           disabled={busy}
           onClick={onSelectWalletConnect}
-          className="w-full py-2.5 px-3.5 rounded-[16px] bg-aqua sticker-sm press flex items-center justify-between gap-2"
+          className="w-full py-3 px-4 rounded-[18px] bg-aqua sticker-sm press flex items-center justify-between gap-2 text-left"
         >
-          <div className="flex items-center gap-2.5 text-left">
-            <div className="w-8 h-8 rounded-xl bg-white border-2 border-ink flex items-center justify-center shrink-0">
+          <div className="flex items-center gap-2.5">
+            <div className="w-9 h-9 rounded-xl bg-white border-2 border-ink flex items-center justify-center shrink-0">
               <QrCode className="w-4 h-4 text-ink" />
             </div>
             <div>
-              <div className="font-display font-bold text-sm leading-tight">WalletConnect QR</div>
+              <div className="font-display font-bold text-sm leading-tight text-ink">
+                {busy ? "Opening WalletConnect…" : "WalletConnect (Mobile & QR)"}
+              </div>
               <div className="text-[10.5px] font-extrabold text-ink/80">
-                External MetaMask / Rabby / Phantom / Trust
+                MetaMask · Rabby · Phantom · Trust · Rainbow · Coinbase
               </div>
             </div>
           </div>
         </button>
 
-        {/* Smartphone App Deep Links */}
-        <div className="bg-white rounded-[18px] border-2 border-ink p-2.5 flex flex-col gap-2">
+        {/* 4. Direct Mobile Wallet Browser Deep Links */}
+        <div className="bg-white rounded-[18px] border-2 border-ink p-3 flex flex-col gap-2">
           <div className="text-[10.5px] font-extrabold text-muted flex items-center gap-1.5">
-            <Smartphone className="w-3.5 h-3.5" /> Or open in external wallet browser:
+            <Smartphone className="w-3.5 h-3.5" /> Or open directly inside your wallet app:
           </div>
           <div className="grid grid-cols-3 gap-1.5">
             <a
@@ -186,6 +188,17 @@ export default function WalletConnectModal({
             </a>
           </div>
         </div>
+
+        {/* 5. One-Tap Stuck Session Recovery for Mobile Safari/Chrome */}
+        {onResetWalletCache && (
+          <button
+            type="button"
+            onClick={onResetWalletCache}
+            className="text-center text-[11px] font-extrabold text-muted hover:text-ink inline-flex items-center justify-center gap-1 py-0.5"
+          >
+            <RotateCcw className="w-3 h-3" /> Having trouble connecting? Reset cached wallet session
+          </button>
+        )}
       </div>
     </div>
   );
