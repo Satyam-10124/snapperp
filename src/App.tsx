@@ -90,7 +90,10 @@ import WalletConnectModal from "./components/WalletConnectModal";
 import PrivySyncBridge, { type PrivyBridgeControls } from "./components/PrivySyncBridge";
 import { LevelChip, XpWatcher } from "./components/GameHUD";
 import { StickerBook, TalkingTed, ThemeToggle, useTheme } from "./components/CuteBits";
-import { LeagueCard, TodayStrip, liveDayStreak } from "./components/TodayBits";
+import { LeagueCard, liveDayStreak } from "./components/TodayBits";
+import { FreshSnaps, SnapMoment, TealHero, tedLine } from "./components/TedWorld";
+import HoneyPots from "./components/HoneyPots";
+import { winsToday as countWinsToday } from "./components/HabitBits";
 import Onboarding, { needsOnboarding } from "./components/Onboarding";
 import { PRACTICE_WINS_TO_UNLOCK, TiltPause, lessonFor, practiceWins, tiltPauseUntil } from "./components/HabitBits";
 import { outfitForLevel } from "./components/Teddy";
@@ -128,6 +131,7 @@ export function App() {
   const [showOnboarding, setShowOnboarding] = useState<boolean>(() => needsOnboarding());
   const [tiltPause, setTiltPause] = useState<{ until: number; plan: ComputedScalpPlan } | null>(null);
   const tiltOverrideUntilRef = useRef(0);
+  const [snapMoment, setSnapMoment] = useState<{ symbol: string; side: "LONG" | "SHORT"; real: boolean } | null>(null);
   const [selectedSymbol, setSelectedSymbol] = useState<string>("HYPE");
   const [selectedReceiptId, setSelectedReceiptId] = useState<string | null>(null);
   const [sharedSnap, setSharedSnap] = useState<DbSnapRecord | null>(null);
@@ -836,7 +840,7 @@ export function App() {
         }
         playSfx("snap", sfxOn);
         confetti({ particleCount: 70, spread: 72, origin: { y: 0.76 }, colors: CONFETTI_COLORS });
-        toast.success(`${plan.market.symbol} ${plan.market.side.toLowerCase()} snapped · Ted is guarding`);
+        setSnapMoment({ symbol: plan.market.symbol, side: plan.market.side, real: false });
         refreshGlobalTables("PAPER");
         setTab("live");
         return;
@@ -880,6 +884,7 @@ export function App() {
         }
         playSfx("snap", sfxOn);
         confetti({ particleCount: 90, spread: 80, origin: { y: 0.75 }, colors: CONFETTI_COLORS });
+        setSnapMoment({ symbol: plan.market.symbol, side: plan.market.side, real: true });
         toast.success(`${plan.market.symbol} ${plan.market.side.toLowerCase()} filled at $${ltFill.avgPx} · Lighter, 0% fee`);
         await Promise.all([refreshAccountAndChains(walletAddress), refreshGlobalTables("LIVE")]);
         setTab("live");
@@ -929,6 +934,7 @@ export function App() {
         }
         playSfx("snap", sfxOn);
         confetti({ particleCount: 85, spread: 80, origin: { y: 0.75 }, colors: CONFETTI_COLORS });
+        setSnapMoment({ symbol: plan.market.symbol, side: plan.market.side, real: true });
         toast.success(`${plan.market.symbol} ${plan.market.side.toLowerCase()} filled at $${fillRes.avgPx} · Hyperliquid`);
         await Promise.all([refreshAccountAndChains(walletAddress), refreshGlobalTables("LIVE")]);
         setTab("live");
@@ -1160,7 +1166,16 @@ export function App() {
     }
     setMode(m);
   };
+  const closeSnapMoment = useCallback(() => setSnapMoment(null), []);
   const tedOutfit = outfitForLevel(getLevelInfo(dbUser?.xp ?? 0).level);
+  const tedNow = tedLine({
+    markets,
+    openSnaps: openSnaps.filter((s) => s.mode === mode),
+    mids,
+    tiltUntil: tiltPauseUntil(closedSnaps),
+    handle: dbUser?.handle,
+  });
+  const myLastWin = closedSnaps.find((s) => s.mode === mode && s.pnlUsd > 0) ?? null;
 
   return (
     <div
@@ -1244,9 +1259,9 @@ export function App() {
             <div className="hidden lg:flex items-center gap-1.5 bg-card p-1.5 rounded-full border-[2.5px] border-ink shadow-[4px_4px_0_rgb(var(--c-shadow))]">
               {[
                 { id: "cards" as const, label: isLiveMode ? "Trade" : "Practice" },
-                { id: "live" as const, label: liveCount > 0 ? `Open (${liveCount})` : "Open" },
+                { id: "live" as const, label: liveCount > 0 ? `Guard (${liveCount})` : "Guard" },
                 { id: "wins" as const, label: "Receipts" },
-                { id: "wallet" as const, label: isLiveMode ? "Funds & Keys" : "Challenge" },
+                { id: "wallet" as const, label: "Den" },
               ].map((t) => (
                 <button
                   key={t.id}
@@ -1326,8 +1341,33 @@ export function App() {
         </header>
 
         {tab === "cards" && (
-          <div className="px-4 sm:px-5 lg:px-0 pt-0.5 pb-1 lg:max-w-[420px]">
-            <TodayStrip user={dbUser} closed={closedSnaps.filter((s) => s.mode === mode)} allClosed={closedSnaps} streak={dbUser?.streak ?? 0} />
+          <div className="px-4 sm:px-5 lg:px-0 pt-0.5 pb-1 lg:max-w-[420px] flex flex-col gap-2">
+            <TealHero
+              pose={tedNow.pose}
+              text={tedNow.text}
+              outfit={tedOutfit}
+              winsToday={countWinsToday(closedSnaps.filter((s) => s.mode === mode))}
+              goal={3}
+              onJar={() => setTab("wallet")}
+            />
+            <FreshSnaps
+              snaps={recentGlobalSnaps}
+              me={dbUser?.handle}
+              myLast={myLastWin}
+              onOpen={(s) => {
+                setSharedSnap(s);
+                setTab("wins");
+              }}
+              onOpenMine={() => {
+                if (myLastWin) {
+                  setSharedSnap(null);
+                  setSelectedReceiptId(myLastWin.id);
+                  setTab("wins");
+                } else {
+                  document.getElementById("snap-deck")?.scrollIntoView({ behavior: "smooth", block: "start" });
+                }
+              }}
+            />
           </div>
         )}
 
@@ -1367,6 +1407,7 @@ export function App() {
                     </div>
                   )}
 
+                  <div id="snap-deck" className="scroll-mt-4" />
                   <SwipeCardDeck
                     markets={markets}
                     selectedSymbol={selectedSymbol}
@@ -1458,6 +1499,27 @@ export function App() {
               />
             )}
 
+            {tab === "wallet" && (
+              <div className="px-4 sm:px-5 lg:px-0 pt-1 pb-3">
+                <HoneyPots
+                  user={dbUser}
+                  closed={closedSnaps}
+                  outfit={tedOutfit}
+                  hlUsd={hlAccount?.accountValue ?? 0}
+                  lighterUsd={lighterAccount?.collateral ?? chainBalances?.lighterCollateral ?? 0}
+                  walletUsd={(chainBalances?.baseUsdc ?? 0) + (chainBalances?.arbUsdc ?? 0)}
+                  connected={Boolean(walletAddress)}
+                  mode={mode}
+                  onConnect={() => setConnectModalOpen(true)}
+                  onFund={() => {
+                    if (mode !== "LIVE") gatedSetMode("LIVE");
+                    window.setTimeout(() => document.getElementById("funds")?.scrollIntoView({ behavior: "smooth", block: "start" }), 50);
+                  }}
+                  onPractice={() => setTab("cards")}
+                />
+                <div id="funds" className="scroll-mt-4" />
+              </div>
+            )}
             {tab === "wallet" && (
               <WalletPlayView
                 mode={mode}
@@ -1597,6 +1659,7 @@ export function App() {
         />
 
         <XpWatcher xp={dbUser?.xp} />
+        <SnapMoment moment={snapMoment} onDone={closeSnapMoment} />
         {showOnboarding && <Onboarding onDone={() => setShowOnboarding(false)} />}
         {tiltPause && (
           <TiltPause

@@ -13,7 +13,7 @@ const TABS: Array<{ id: AppTab; label: string; icon: JSX.Element }> = [
   },
   {
     id: "live",
-    label: "Live",
+    label: "Guard",
     icon: <path d="M3 17l5-6 4 4 8-9" />,
   },
   {
@@ -33,7 +33,7 @@ const TABS: Array<{ id: AppTab; label: string; icon: JSX.Element }> = [
   },
   {
     id: "wallet",
-    label: "Wallet",
+    label: "Den",
     icon: (
       <>
         <rect x="3" y="6" width="18" height="13" rx="3" />
@@ -57,7 +57,7 @@ export default function BottomNav({
 }) {
   return (
     <nav
-      className="fixed left-3 right-3 bottom-3.5 mx-auto max-w-[430px] h-[64px] bg-night rounded-[22px] flex items-center justify-around z-30 border-2 border-night dark:border-line/30 lg:hidden"
+      className="fixed left-3 right-3 bottom-3.5 mx-auto max-w-[430px] h-[64px] bg-[#0B2F2A] rounded-[22px] flex items-center justify-around z-30 border-2 border-night dark:border-line/30 lg:hidden"
       style={{ boxShadow: "0 10px 26px rgba(22, 18, 43, 0.34)" }}
       aria-label="Main navigation"
     >

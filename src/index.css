@@ -265,3 +265,18 @@
 /* Streak calendar flame pop */
 @keyframes flamePop { 0% { transform: scale(0.6); } 70% { transform: scale(1.15); } 100% { transform: scale(1); } }
 .flame-pop { animation: flamePop 0.4s ease-out both; }
+
+/* Hoodie Ted world: tiny life in the characters (paused for reduced motion) */
+@keyframes tedBlink { 0%, 92%, 100% { transform: scaleY(1); } 95% { transform: scaleY(0.1); } }
+.ted-blink { transform-box: fill-box; transform-origin: center; animation: tedBlink 4.2s infinite; }
+@keyframes pipFlap { 0%, 100% { transform: rotate(0deg); } 50% { transform: rotate(-14deg); } }
+.pip-wing { transform-box: fill-box; transform-origin: bottom center; animation: pipFlap 0.35s ease-in-out infinite; }
+@keyframes twinkle { 0%, 100% { opacity: .85; } 50% { opacity: .3; } }
+.twinkle { animation: twinkle 2.6s ease-in-out infinite; }
+@keyframes bob { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-5px); } }
+.bob { animation: bob 2.8s ease-in-out infinite; }
+@keyframes storyRing { to { transform: rotate(360deg); } }
+.story-ring { animation: storyRing 6s linear infinite; }
+@media (prefers-reduced-motion: reduce) {
+  .ted-blink, .pip-wing, .twinkle, .bob, .story-ring { animation: none; }
+}
