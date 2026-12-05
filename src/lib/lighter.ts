@@ -77,19 +77,75 @@ export function clearLighterCreds(walletAddress: string | null): void {
   }
 }
 
-export async function fetchLiveLighterAccount(address: string): Promise<LiveLighterAccountState> {
-  const res = await fetch(`/api/lighter-account?address=${encodeURIComponent(address)}`);
-  if (!res.ok) {
+const LIGHTER_PUBLIC_REST = "https://mainnet.zklighter.elliot.ai";
+
+function parseLighterAccountPayload(j: any): LiveLighterAccountState {
+  const accounts: any[] = Array.isArray(j?.accounts) ? j.accounts : [];
+  if (!accounts.length) {
     return { found: false, accountIndex: null, collateral: 0, available: 0, positions: [] };
   }
-  const j = await res.json();
+  // Prefer primary account (account_type === 0) or the account with the highest collateral/positions
+  const acc =
+    accounts.find((a) => Number(a.account_type) === 0 && (Number(a.collateral || 0) > 0 || (a.positions || []).length > 0)) ||
+    accounts.slice().sort((a, b) => Number(b.collateral || 0) - Number(a.collateral || 0))[0] ||
+    accounts[0];
+
+  const positions: LiveLighterPosition[] = (acc.positions || [])
+    .filter((p: any) => Math.abs(Number(p.position || 0)) > 0 || Number(p.open_order_count || 0) > 0)
+    .map((p: any) => ({
+      symbol: String(p.symbol),
+      side: Number(p.sign || 1) === -1 ? "SHORT" : "LONG",
+      size: Math.abs(Number(p.position || 0)),
+      avgEntry: Number(p.avg_entry_price || 0),
+      uPnL: Number(p.unrealized_pnl || 0),
+      openOrders: Number(p.open_order_count || 0),
+    }));
+
   return {
-    found: Boolean(j.found),
-    accountIndex: j.accountIndex != null ? Number(j.accountIndex) : null,
-    collateral: Number(j.collateral || 0),
-    available: Number(j.available || 0),
-    positions: Array.isArray(j.positions) ? j.positions : [],
+    found: true,
+    accountIndex: acc.index != null ? Number(acc.index) : acc.account_index != null ? Number(acc.account_index) : null,
+    collateral: Number(acc.collateral || 0),
+    available: Number(acc.available_balance || 0),
+    positions,
   };
+}
+
+/**
+ * Browser-first Lighter account reader: calls mainnet.zklighter.elliot.ai directly
+ * (CORS Access-Control-Allow-Origin: *) to avoid CloudFront WAF captcha on datacenter IPs,
+ * falling back to /api/lighter-account only if direct fetch fails.
+ */
+export async function fetchLiveLighterAccount(address: string): Promise<LiveLighterAccountState> {
+  try {
+    const directRes = await fetch(
+      `${LIGHTER_PUBLIC_REST}/api/v1/account?by=l1_address&value=${encodeURIComponent(address)}`
+    );
+    if (directRes.ok) {
+      const directJson = await directRes.json();
+      if (directJson && (Array.isArray(directJson.accounts) || directJson.code === 200)) {
+        return parseLighterAccountPayload(directJson);
+      }
+    }
+  } catch {
+    // fall through to backend proxy
+  }
+
+  try {
+    const res = await fetch(`/api/lighter-account?address=${encodeURIComponent(address)}`);
+    if (!res.ok) {
+      return { found: false, accountIndex: null, collateral: 0, available: 0, positions: [] };
+    }
+    const j = await res.json();
+    return {
+      found: Boolean(j.found),
+      accountIndex: j.accountIndex != null ? Number(j.accountIndex) : null,
+      collateral: Number(j.collateral || 0),
+      available: Number(j.available || 0),
+      positions: Array.isArray(j.positions) ? j.positions : [],
+    };
+  } catch {
+    return { found: false, accountIndex: null, collateral: 0, available: 0, positions: [] };
+  }
 }
 
 /**

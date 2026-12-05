@@ -1,6 +1,7 @@
 import { createPublicClient, encodeFunctionData, formatUnits, http, parseUnits, type Address, type WalletClient } from "viem";
 import { arbitrum, base } from "viem/chains";
 import type { Eip1193Provider } from "./wallet";
+import { fetchLiveLighterAccount } from "./lighter";
 
 // Official non-custodial protocol contracts (users deposit strictly into their own accounts)
 export const ARB_USDC: Address = "0xaf88d065e77c8cC2239327C5EDb3A432268e5831";
@@ -40,25 +41,23 @@ export interface UserChainBalances {
 }
 
 export async function fetchUserChainBalances(address: Address): Promise<UserChainBalances> {
-  const [arbRaw, baseRaw, ltRes] = await Promise.all([
+  const [arbRaw, baseRaw, ltAcc] = await Promise.all([
     arbClient
       .readContract({ address: ARB_USDC, abi: ERC20_ABI, functionName: "balanceOf", args: [address] })
       .catch(() => 0n),
     baseClient
       .readContract({ address: BASE_USDC, abi: ERC20_ABI, functionName: "balanceOf", args: [address] })
       .catch(() => 0n),
-    fetch(`/api/lighter-account?address=${address}`)
-      .then((r) => (r.ok ? r.json() : null))
-      .catch(() => null),
+    fetchLiveLighterAccount(address).catch(() => null),
   ]);
 
   return {
     arbUsdc: Number(formatUnits(arbRaw, 6)),
     baseUsdc: Number(formatUnits(baseRaw, 6)),
-    lighterFound: Boolean(ltRes?.found),
-    lighterCollateral: Number(ltRes?.collateral || 0),
-    lighterAvailable: Number(ltRes?.available || 0),
-    lighterPositionsCount: Array.isArray(ltRes?.positions) ? ltRes.positions.length : 0,
+    lighterFound: Boolean(ltAcc?.found),
+    lighterCollateral: Number(ltAcc?.collateral || 0),
+    lighterAvailable: Number(ltAcc?.available || 0),
+    lighterPositionsCount: Array.isArray(ltAcc?.positions) ? ltAcc.positions.length : 0,
   };
 }
 
