@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import confetti from "canvas-confetti";
 import { Toaster, toast } from "sonner";
-import { Volume2, VolumeX } from "lucide-react";
+import { Volume2, VolumeX, Moon, Sun } from "lucide-react";
 import type { Address } from "viem";
+import { applyTheme, initialTheme, type Theme } from "./lib/theme";
 import {
   buildAssetPlaybookVariants,
   buildScalpPlan,
@@ -125,6 +126,10 @@ export function App() {
   });
   const autoBeFiredRef = useRef<Set<string>>(new Set());
   const [sfxOn, setSfxOn] = useState<boolean>(true);
+  const [theme, setTheme] = useState<Theme>(() => initialTheme());
+  useEffect(() => {
+    applyTheme(theme, false);
+  }, [theme]);
   const [selectedSymbol, setSelectedSymbol] = useState<string>("HYPE");
   const [selectedReceiptId, setSelectedReceiptId] = useState<string | null>(null);
   const [sharedSnap, setSharedSnap] = useState<DbSnapRecord | null>(null);
@@ -1380,9 +1385,20 @@ export function App() {
 
             <div className="flex items-center gap-1.5">
               <button
+                onClick={() => {
+                  const next: Theme = theme === "dark" ? "light" : "dark";
+                  setTheme(next);
+                  applyTheme(next, true);
+                }}
+                title={theme === "dark" ? "Switch to Day Mode" : "Switch to Night-Sky Dark Mode"}
+                className="w-9 h-9 rounded-full bg-white text-ink sticker-sm press flex items-center justify-center"
+              >
+                {theme === "dark" ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+              </button>
+              <button
                 onClick={() => setSfxOn((s) => !s)}
                 title={sfxOn ? "Mute sounds" : "Enable sounds"}
-                className="w-9 h-9 rounded-full bg-white sticker-sm press flex items-center justify-center"
+                className="w-9 h-9 rounded-full bg-white text-ink sticker-sm press flex items-center justify-center"
               >
                 {sfxOn ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4 text-muted" />}
               </button>

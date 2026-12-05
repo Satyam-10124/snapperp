@@ -16,8 +16,17 @@ import {
   updateUserProfile,
   upsertSession,
 } from "./db.mjs";
+import { clientIp, publicId, rateLimit, routeClass } from "./guard.mjs";
 
 const execFileAsync = promisify(execFile);
+
+/** Minimal env for Lighter Python signer: never expose server secrets to subprocesses. */
+function pyBaseEnv() {
+  const keep = ["PATH", "HOME", "LANG", "LC_ALL", "PYTHONPATH", "VIRTUAL_ENV", "SSL_CERT_FILE", "TZ"];
+  const out = {};
+  for (const k of keep) if (process.env[k]) out[k] = process.env[k];
+  return out;
+}
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DIST_DIR = path.join(__dirname, "dist");
 const PORT = Number(process.env.PORT || 8790);
@@ -206,9 +215,19 @@ async function fetchMacroPillars() {
     }
   }
 
-  const istNow = new Date(Date.now() + 5.5 * 3600_000);
-  const istHr = istNow.getUTCHours();
-  const inUsShield = istHr >= 16 && istHr < 23;
+  // US cash session (09:00–16:30 America/New_York, DST-aware) = "US SHIELD"
+  const ny = new Intl.DateTimeFormat("en-US", {
+    timeZone: "America/New_York",
+    hour: "numeric",
+    minute: "numeric",
+    hour12: false,
+    weekday: "short",
+  })
+    .formatToParts(new Date())
+    .reduce((o, p) => ((o[p.type] = p.value), o), {});
+  const nyMin = (Number(ny.hour) % 24) * 60 + Number(ny.minute);
+  const weekday = !["Sat", "Sun"].includes(ny.weekday);
+  const inUsShield = weekday && nyMin >= 9 * 60 && nyMin < 16 * 60 + 30;
 
   macroCache = {
     fearGreed,
@@ -787,7 +806,15 @@ const server = http.createServer(async (req, res) => {
     const url = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
     res.setHeader("Access-Control-Allow-Origin", "*");
     res.setHeader("Access-Control-Allow-Methods", "GET, POST, PATCH, OPTIONS");
-    res.setHeader("Access-Control-Allow-Headers", "Content-Type");
+    res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization");
+
+    if (url.pathname.startsWith("/api/") && req.method !== "OPTIONS") {
+      const wait = rateLimit(clientIp(req), routeClass(req.method, url.pathname));
+      if (wait > 0) {
+        res.setHeader("Retry-After", String(wait));
+        return sendJson(res, 429, { error: `Slow down, Ted needs a breather. Try again in ${wait}s.` });
+      }
+    }
 
     if (req.method === "OPTIONS") {
       res.writeHead(204);
@@ -900,7 +927,9 @@ const server = http.createServer(async (req, res) => {
     if (url.pathname === "/api/leaderboard") {
       const limit = Number(url.searchParams.get("limit") || 25);
       const mode = url.searchParams.get("mode");
-      return sendJson(res, 200, getLeaderboard(limit, mode));
+      const board = getLeaderboard(limit, mode);
+      board.traders = (board.traders || []).map((t) => ({ ...t, id: publicId(t.id) }));
+      return sendJson(res, 200, board);
     }
 
     // ─── 1-Tap Non-Custodial Lighter 0.00%-Fee Session Registration (Official ChangePubKey Flow) ───
@@ -1115,7 +1144,7 @@ asyncio.run(main())
       const { stdout } = await execFileAsync(resolveLighterPython(), ["-c", py], {
         timeout: 25_000,
         env: {
-          ...process.env,
+          ...pyBaseEnv(),
           LT_ACC_IDX: String(accIdx),
           LT_KEY_IDX: String(keyIdx),
           LT_API_PK: pk,
@@ -1202,7 +1231,7 @@ asyncio.run(main())
       const { stdout } = await execFileAsync(resolveLighterPython(), ["-c", py], {
         timeout: 25_000,
         env: {
-          ...process.env,
+          ...pyBaseEnv(),
           LT_ACC_IDX: String(accIdx),
           LT_KEY_IDX: String(keyIdx),
           LT_API_PK: pk,
@@ -1299,7 +1328,7 @@ asyncio.run(main())
       const { stdout } = await execFileAsync(resolveLighterPython(), ["-c", py], {
         timeout: 25_000,
         env: {
-          ...process.env,
+          ...pyBaseEnv(),
           LT_ACC_IDX: String(accIdx),
           LT_KEY_IDX: String(keyIdx),
           LT_API_PK: pk,
@@ -1462,7 +1491,11 @@ asyncio.run(main())
     });
     fs.createReadStream(filePath).pipe(res);
   } catch (err) {
-    sendJson(res, 500, { error: err?.message || "Server error" });
+    const msg = err?.message || "Server error";
+    if (/fetch failed|ECONNREFUSED|ETIMEDOUT|ENOTFOUND|aborted|upstream \d/i.test(msg)) {
+      return sendJson(res, 503, { error: "Price feed busy, nothing changed. Try again in a few seconds." });
+    }
+    sendJson(res, 500, { error: msg });
   }
 });
 

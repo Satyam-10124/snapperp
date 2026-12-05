@@ -33,6 +33,8 @@ function tone(freq: number, dur: number, delay = 0, type: OscillatorType = "tria
 
 export function playSfx(kind: "pop" | "snap" | "win" | "loss" | "ratchet", enabled: boolean): void {
   if (!enabled) return;
+  const ua = (navigator as Navigator & { userActivation?: { hasBeenActive: boolean } }).userActivation;
+  if (ua && !ua.hasBeenActive) return;
   try {
     if (kind === "pop") {
       tone(520, 0.07, 0, "sine", 0.06);

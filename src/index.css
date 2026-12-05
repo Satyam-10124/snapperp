@@ -148,3 +148,32 @@
   background-image: radial-gradient(rgba(22, 18, 43, 0.065) 1.5px, transparent 1.5px);
   background-size: 22px 22px;
 }
+
+/* Night-Sky Dark Mode (Claude Code PR #2 gem — starry deep canvas with crisp bright pastel sticker cards!) */
+.dark .practice-arena-bg {
+  background-color: #10132a;
+  background-image:
+    radial-gradient(rgba(255, 228, 92, 0.16) 1.5px, transparent 1.5px),
+    radial-gradient(60% 40% at 85% 0%, rgba(151, 252, 228, 0.12), transparent 70%);
+  background-size: 24px 24px, 100% 100%;
+}
+.dark .live-desk-bg {
+  background-color: #0b2620;
+  background-image:
+    radial-gradient(rgba(151, 252, 228, 0.16) 1.5px, transparent 1.5px),
+    radial-gradient(60% 40% at 85% 0%, rgba(61, 220, 151, 0.14), transparent 70%);
+  background-size: 24px 24px, 100% 100%;
+}
+.dark header .font-display,
+.dark header .text-muted {
+  color: #f4f1ff;
+}
+.dark header .text-muted {
+  color: #b8b0d8;
+}
+.dark .sticker {
+  box-shadow: 4px 4px 0 #ffe45c;
+}
+.dark .sticker-sm {
+  box-shadow: 2px 2px 0 #ffe45c;
+}

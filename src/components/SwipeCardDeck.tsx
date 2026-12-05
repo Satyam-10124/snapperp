@@ -15,6 +15,7 @@ import WallMeter from "./WallMeter";
 import CandleChart from "./CandleChart";
 import { Bolt, Stat, fmtPx } from "./Bits";
 import Teddy from "./Teddy";
+import CoinBuddy from "./CoinBuddy";
 
 const RR_PRESETS = [
   { r: 1.8, label: "Scalp 1.8R" },
@@ -283,13 +284,20 @@ export default function SwipeCardDeck({
             {/* Card Header */}
             <div className="flex items-center justify-between gap-2 min-w-0">
               <div className="flex items-center gap-2 min-w-0">
-                <div
-                  className={`w-11 h-11 shrink-0 rounded-[14px] border-2 border-ink flex items-center justify-center font-display font-bold text-[13.5px] ${
-                    isLong ? "bg-long-tint text-long-ink" : "bg-short-tint text-short-ink"
-                  }`}
-                >
-                  {market.symbol}
-                </div>
+                <CoinBuddy
+                  symbol={market.symbol}
+                  category={market.category}
+                  mood={
+                    market.blocked
+                      ? "worried"
+                      : (market.verdict || "").startsWith("★")
+                        ? "happy"
+                        : market.verdict === "WAIT"
+                          ? "sleepy"
+                          : "idle"
+                  }
+                  size={46}
+                />
                 <div className="min-w-0">
                   <div className="flex items-center gap-1.5 flex-wrap">
                     <span className="font-display font-bold text-[18px] leading-tight">
