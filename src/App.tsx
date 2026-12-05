@@ -109,7 +109,7 @@ export function App() {
       return "lighter";
     }
   });
-  const [riskUsd, setRiskUsd] = useState<number>(2);
+  const [riskUsd, setRiskUsd] = useState<number>(5);
   const [targetR, setTargetR] = useState<number>(2.25);
   const [wsConnected, setWsConnected] = useState<boolean>(false);
   const [autoBeEnabled, setAutoBeEnabled] = useState<boolean>(() => {

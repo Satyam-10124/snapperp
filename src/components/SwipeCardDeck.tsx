@@ -84,6 +84,27 @@ export default function SwipeCardDeck({
     setOverrideArmedSym(null);
   }, [selectedSymbol]);
 
+  const aPlusMarkets = markets.filter((m) => !m.blocked && (m.verdict || "").startsWith("★"));
+  const filteredMarkets =
+    catFilter === "aplus"
+      ? aPlusMarkets.length
+        ? aPlusMarkets
+        : markets.filter((m) => !m.blocked)
+      : catFilter === "all"
+        ? markets
+        : markets.filter((m) => m.category === catFilter);
+  const deckMarkets = filteredMarkets.length ? filteredMarkets : markets;
+  const foundIdx = deckMarkets.findIndex((m) => m.symbol === selectedSymbol);
+  const safeIdx = foundIdx >= 0 ? foundIdx : 0;
+  const topSym = deckMarkets[safeIdx]?.symbol;
+
+  // Keep parent selectedSymbol (and right-hand TradingView chart!) 100% synced with the active ★ A+ card
+  useEffect(() => {
+    if (topSym && foundIdx < 0 && topSym !== selectedSymbol) {
+      onSelectSymbol(topSym);
+    }
+  }, [topSym, foundIdx, selectedSymbol, onSelectSymbol]);
+
   if (loading && markets.length === 0) {
     return (
       <div className="px-5 pt-16 pb-28 flex flex-col items-center gap-4 text-center">
@@ -113,19 +134,6 @@ export default function SwipeCardDeck({
     );
   }
 
-  const aPlusMarkets = markets.filter((m) => !m.blocked && (m.verdict || "").startsWith("★"));
-  const filteredMarkets =
-    catFilter === "aplus"
-      ? aPlusMarkets.length
-        ? aPlusMarkets
-        : markets.filter((m) => !m.blocked)
-      : catFilter === "all"
-        ? markets
-        : markets.filter((m) => m.category === catFilter);
-  const deckMarkets = filteredMarkets.length ? filteredMarkets : markets;
-
-  const foundIdx = deckMarkets.findIndex((m) => m.symbol === selectedSymbol);
-  const safeIdx = foundIdx >= 0 ? foundIdx : 0;
   const market = deckMarkets[safeIdx];
   const liveMid = mids[market.symbol] || market.livePx;
   const liveMarket = { ...market, livePx: liveMid };
@@ -465,7 +473,7 @@ export default function SwipeCardDeck({
                         setRiskUsd(parsed);
                       }
                     }}
-                    placeholder="Custom"
+                    placeholder="Amt"
                     aria-label="Custom risk in USD"
                     className={`w-full h-11 pl-5 pr-1.5 rounded-[13px] border-[2.5px] font-mono font-bold text-[11.5px] bg-ground ${
                       customRiskDraft ? "border-ink bg-lemon/30" : "border-[#C9BFEE]"
