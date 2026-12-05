@@ -110,6 +110,9 @@ export function App() {
       return "PAPER";
     }
   });
+  const modeRef = useRef(mode);
+  modeRef.current = mode;
+  // Phones: start with the chart folded so the card and Snap button sit on the first screen. Choice is remembered.
   const [liveVenue, setLiveVenue] = useState<"lighter" | "hyperliquid">(() => {
     try {
       return localStorage.getItem("snapperp_live_venue_v1") === "hyperliquid"
@@ -161,7 +164,22 @@ export function App() {
     return {};
   });
   const [loadingWalls, setLoadingWalls] = useState<boolean>(markets.length === 0);
-  const [showMobileChart, setShowMobileChart] = useState<boolean>(true);
+  const [showMobileChart, setShowMobileChart] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem("snapperp_mobile_chart_v1");
+      if (saved === "1" || saved === "0") return saved === "1";
+    } catch {
+      /* ignore */
+    }
+    return window.innerHeight >= 900;
+  });
+  useEffect(() => {
+    try {
+      localStorage.setItem("snapperp_mobile_chart_v1", showMobileChart ? "1" : "0");
+    } catch {
+      /* ignore */
+    }
+  }, [showMobileChart]);
 
   // SQLite DB-backed User Profile & Snaps
   const [dbUser, setDbUser] = useState<DbUserProfile | null>(null);
@@ -468,8 +486,11 @@ export function App() {
             .then((r) => {
               if (r) {
                 applySession(r.session);
-                playSfx("ratchet", sfxOn);
-                toast.success(`${pos.symbol} stop moved to breakeven 🔒`, { id: `be-${pos.id}`, description: "This practice trade can't lose now." });
+                // Practice events only speak up while you're in Practice (real desk stays quiet and separate).
+                if (modeRef.current === "PAPER") {
+                  playSfx("ratchet", sfxOn);
+                  toast.success(`${pos.symbol} stop moved to breakeven 🔒`, { id: `be-${pos.id}`, description: "This practice trade can't lose now." });
+                }
               }
             })
             .finally(() => autoClosingIdsRef.current.delete(pos.id));
@@ -487,15 +508,18 @@ export function App() {
               if (r) {
                 applySession(r.session);
                 refreshGlobalTables("PAPER");
+                // On the real desk, practice closes are recorded silently (no tab jump, no confetti).
+                if (modeRef.current !== "PAPER") return;
+                const label = r.snap.reason === "TP_HIT" ? "hit its target" : r.snap.reason === "BE_RATCHET" ? "closed at breakeven" : r.snap.reason === "SL_HIT" ? "hit its stop" : "closed";
                 if (r.snap.pnlUsd > 0) {
                   playSfx("win", sfxOn);
                   confetti({ particleCount: 90, spread: 80, origin: { y: 0.7 }, colors: CONFETTI_COLORS });
-                  toast.success(`${pos.symbol} (Practice) hit target! ${fmtPnl(r.snap.pnlUsd)} 🧸`);
+                  toast.success(`${pos.symbol} ${label} · ${fmtPnl(r.snap.pnlUsd)} 🧸`, { description: lessonFor(r.snap) });
                   setSelectedReceiptId(r.snap.id);
                   setTab("wins");
                 } else {
                   playSfx("loss", sfxOn);
-                  toast(`${pos.symbol} (Practice) closed ${fmtPnl(r.snap.pnlUsd)}.`);
+                  toast(`${pos.symbol} ${label} · ${fmtPnl(r.snap.pnlUsd)}`, { description: lessonFor(r.snap) });
                 }
               }
             })
@@ -937,13 +961,13 @@ export function App() {
       if (r.snap.pnlUsd > 0) {
         playSfx("win", sfxOn);
         confetti({ particleCount: 95, spread: 82, origin: { y: 0.7 }, colors: CONFETTI_COLORS });
-        toast.success(`Practice banked ${fmtPnl(r.snap.pnlUsd)}! 🧸`, { description: lessonFor(r.snap) });
+        toast.success(`Banked ${fmtPnl(r.snap.pnlUsd)} in practice 🧸`, { description: lessonFor(r.snap) });
         setSharedSnap(null);
         setSelectedReceiptId(r.snap.id);
         setTab("wins");
       } else {
         playSfx("loss", sfxOn);
-        toast(`Practice closed ${fmtPnl(r.snap.pnlUsd)}.`);
+        toast(`Practice closed ${fmtPnl(r.snap.pnlUsd)}`, { description: lessonFor(r.snap) });
       }
     }
   }
@@ -1491,7 +1515,7 @@ export function App() {
             )}
             {tab === "wallet" && (
               <div className="px-4 sm:px-5 lg:px-0 pt-3 pb-28 lg:pb-0 flex flex-col gap-3.5">
-                <LeagueCard refreshKey={closedSnaps.length} />
+                {mode === "PAPER" && <LeagueCard refreshKey={closedSnaps.length} />}
                 <StickerBook
                   closed={closedSnaps}
                   xp={dbUser?.xp ?? 0}
@@ -1590,7 +1614,7 @@ export function App() {
         <Toaster
           position={IS_DESKTOP ? "top-right" : "top-center"}
           offset={{ top: 16, right: 16 }}
-          mobileOffset={{ top: 10 }}
+          mobileOffset={{ top: 150 }}
           visibleToasts={2}
           toastOptions={{
             classNames: { description: "!text-[rgb(var(--c-muted))] !font-bold" },

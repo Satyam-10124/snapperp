@@ -14,8 +14,8 @@ export function clientIp(req) {
 const LIMITS = {
   auth: { cap: 20, perMin: 20 },       // nonce + session
   relay: { cap: 12, perMin: 12 },      // Lighter python relay (spawns a process)
-  write: { cap: 60, perMin: 60 },      // snaps, profile
-  read: { cap: 240, perMin: 240 },     // walls, candles, leaderboard
+  write: { cap: 120, perMin: 120 },    // snaps, profile (shared mobile NATs need headroom)
+  read: { cap: 600, perMin: 600 },     // walls, candles, leaderboard (shared mobile NATs need headroom)
 };
 
 export function routeClass(method, path) {
