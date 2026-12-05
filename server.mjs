@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import {
   closeSnap,
   createSnap,
+  getLeague,
   getLeaderboard,
   getPublicSnap,
   getRecentGlobalSnaps,
@@ -884,6 +885,10 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, resetUserPaper(uid));
     }
 
+    if (url.pathname === "/api/user/league") {
+      return sendJson(res, 200, getLeague(uid, publicId));
+    }
+
     if (url.pathname === "/api/user") {
       const data = getUserWithSnaps(uid);
       if (!data) return sendJson(res, 404, { error: "User not found" });
@@ -918,7 +923,8 @@ const server = http.createServer(async (req, res) => {
       if (body.action === "close") {
         const row = getOwnedSnap(snapId, uid);
         if (row.status === "CLOSED") return sendJson(res, 200, closeSnap(snapId, uid, {}));
-        return sendJson(res, 200, closeSnap(snapId, uid, await settleSnap(row, body)));
+        const tzMin = -Number(req.headers["x-tz-offset"] || 0); // JS getTimezoneOffset() is UTC−local
+        return sendJson(res, 200, closeSnap(snapId, uid, await settleSnap(row, body), { tzMin }));
       }
       return sendJson(res, 400, { error: "Invalid snap action" });
     }

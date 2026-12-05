@@ -71,6 +71,14 @@ for (const sql of [
   "ALTER TABLE users ADD COLUMN token_issued INTEGER NOT NULL DEFAULT 0",
   "ALTER TABLE snaps ADD COLUMN verified INTEGER NOT NULL DEFAULT 0",
   "ALTER TABLE snaps ADD COLUMN lt_realized_open REAL",
+  // Daily streak with one free freeze per week, and weekly practice leagues
+  "ALTER TABLE users ADD COLUMN day_streak INTEGER NOT NULL DEFAULT 0",
+  "ALTER TABLE users ADD COLUMN best_day_streak INTEGER NOT NULL DEFAULT 0",
+  "ALTER TABLE users ADD COLUMN last_active_day TEXT",
+  "ALTER TABLE users ADD COLUMN freeze_week TEXT",
+  "ALTER TABLE users ADD COLUMN freeze_day TEXT",
+  "ALTER TABLE users ADD COLUMN league_tier INTEGER NOT NULL DEFAULT 0",
+  "ALTER TABLE users ADD COLUMN league_week TEXT",
 ]) {
   try {
     db.exec(sql);
@@ -170,6 +178,12 @@ function formatUserRow(row) {
       losses: Number(liveAgg?.losses || 0),
     },
     antiTilt: Boolean(row.anti_tilt),
+    dayStreak: Number(row.day_streak || 0),
+    bestDayStreak: Number(row.best_day_streak || 0),
+    lastActiveDay: row.last_active_day || null,
+    freezeAvailable: row.freeze_week !== weekKey(Date.now()),
+    freezeDay: row.freeze_day || null,
+    leagueTier: Number(row.league_tier || 0),
     createdAt: Number(row.created_at),
     lastSeenAt: Number(row.last_seen_at),
   };
@@ -218,6 +232,137 @@ function uniqueRefCode(base) {
     candidate = makeRefCode(candidate.slice(0, 4) + Math.random().toString(36).slice(2, 5));
   }
   return makeRefCode(Date.now().toString(36));
+}
+
+db.exec(`
+  CREATE TABLE IF NOT EXISTS league_members (
+    week TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    tier INTEGER NOT NULL,
+    cohort INTEGER NOT NULL,
+    joined_at INTEGER NOT NULL,
+    PRIMARY KEY (week, user_id)
+  );
+  CREATE INDEX IF NOT EXISTS idx_league_group ON league_members(week, tier, cohort);
+`);
+
+/* ── Calendar helpers. Days use the player's own UTC offset (minutes, from the browser). ── */
+const DAY_MS = 86_400_000;
+const cleanTz = (tzMin) => Math.max(-840, Math.min(840, Math.round(Number(tzMin) || 0)));
+export const dayKey = (ts, tzMin = 0) => new Date(ts + cleanTz(tzMin) * 60_000).toISOString().slice(0, 10);
+const shiftDay = (key, n) => new Date(Date.parse(key + "T00:00:00Z") + n * DAY_MS).toISOString().slice(0, 10);
+/** Monday (UTC) of the week containing ts, as YYYY-MM-DD. Leagues and freezes reset on this boundary. */
+export function weekKey(ts) {
+  const d = new Date(ts);
+  const dow = (d.getUTCDay() + 6) % 7; // Mon=0
+  return new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() - dow)).toISOString().slice(0, 10);
+}
+const weekStartMs = (wk) => Date.parse(wk + "T00:00:00Z");
+
+/** Daily streak: any closed snap counts. One missed day per week is covered by a free freeze. */
+function bumpDayStreak(uRow, now, tzMin) {
+  const today = dayKey(now, tzMin);
+  const last = uRow.last_active_day;
+  if (last === today) return;
+  let streak = Number(uRow.day_streak || 0);
+  let freezeWeek = uRow.freeze_week || null;
+  let freezeDay = uRow.freeze_day || null;
+  const thisWeek = weekKey(now);
+  if (last === shiftDay(today, -1)) streak += 1;
+  else if (last === shiftDay(today, -2) && freezeWeek !== thisWeek) {
+    streak += 1;
+    freezeWeek = thisWeek;
+    freezeDay = shiftDay(today, -1);
+  } else streak = 1;
+  db.prepare(
+    `UPDATE users SET day_streak = ?, best_day_streak = MAX(best_day_streak, ?), last_active_day = ?, freeze_week = ?, freeze_day = ? WHERE id = ?`
+  ).run(streak, streak, today, freezeWeek, freezeDay, uRow.id);
+}
+
+/* ── Weekly practice leagues: cohorts of 20 per tier, ranked by R points. Top 5 promote, bottom 5 demote. ── */
+export const LEAGUE_TIERS = ["Honey Cub", "Bronze Paw", "Silver Paw", "Gold Paw", "Diamond Paw"];
+const COHORT = 20;
+const ZONE = 5;
+
+function cohortStandings(week, tier, cohort) {
+  const start = weekStartMs(week);
+  const end = start + 7 * DAY_MS;
+  return db
+    .prepare(
+      `SELECT m.user_id, u.handle, u.wallet_address, m.joined_at,
+         COALESCE(SUM(MAX(-1, MIN(3, s.r_multiple))), 0) AS points,
+         COUNT(s.id) AS trades,
+         COALESCE(SUM(CASE WHEN s.pnl_usd > 0 THEN 1 ELSE 0 END), 0) AS wins
+       FROM league_members m
+       JOIN users u ON u.id = m.user_id
+       LEFT JOIN snaps s ON s.user_id = m.user_id AND s.mode = 'PAPER' AND s.status = 'CLOSED'
+         AND s.closed_at >= ? AND s.closed_at < ?
+       WHERE m.week = ? AND m.tier = ? AND m.cohort = ?
+       GROUP BY m.user_id
+       ORDER BY points DESC, trades DESC, m.joined_at ASC`
+    )
+    .all(start, end, week, tier, cohort);
+}
+
+/** Apply last league's result once, when the player first shows up in a new week. */
+function rolloverLeague(userId, week) {
+  const u = db.prepare("SELECT league_tier, league_week FROM users WHERE id = ?").get(userId);
+  if (!u || u.league_week === week) return;
+  const prev = db
+    .prepare("SELECT * FROM league_members WHERE user_id = ? AND week < ? ORDER BY week DESC LIMIT 1")
+    .get(userId, week);
+  let tier = Number(u.league_tier || 0);
+  if (prev) {
+    const rows = cohortStandings(prev.week, prev.tier, prev.cohort);
+    const idx = rows.findIndex((r) => r.user_id === userId);
+    const active = rows[idx]?.trades > 0;
+    if (active && idx > -1 && idx < ZONE) tier = Math.min(LEAGUE_TIERS.length - 1, prev.tier + 1);
+    else if (idx > -1 && rows.length >= ZONE * 2 && idx >= rows.length - ZONE) tier = Math.max(0, prev.tier - 1);
+    else tier = prev.tier;
+  }
+  db.prepare("UPDATE users SET league_tier = ?, league_week = ? WHERE id = ?").run(tier, week, userId);
+}
+
+function joinLeague(userId, now) {
+  const week = weekKey(now);
+  if (db.prepare("SELECT 1 FROM league_members WHERE week = ? AND user_id = ?").get(week, userId)) return;
+  rolloverLeague(userId, week);
+  const tier = Number(db.prepare("SELECT league_tier FROM users WHERE id = ?").get(userId)?.league_tier || 0);
+  const cnt = Number(db.prepare("SELECT COUNT(*) AS c FROM league_members WHERE week = ? AND tier = ?").get(week, tier)?.c || 0);
+  db.prepare("INSERT INTO league_members (week, user_id, tier, cohort, joined_at) VALUES (?, ?, ?, ?, ?)").run(
+    week, userId, tier, Math.floor(cnt / COHORT), now
+  );
+}
+
+/** League view for one player. maskId hides other players' raw ids. */
+export function getLeague(userId, maskId = (x) => x) {
+  const now = Date.now();
+  const week = weekKey(now);
+  rolloverLeague(userId, week);
+  const tier = Number(db.prepare("SELECT league_tier FROM users WHERE id = ?").get(userId)?.league_tier || 0);
+  const me = db.prepare("SELECT * FROM league_members WHERE week = ? AND user_id = ?").get(week, userId);
+  const endsAt = weekStartMs(week) + 7 * DAY_MS;
+  if (!me) return { joined: false, tier, tierName: LEAGUE_TIERS[tier], tiers: LEAGUE_TIERS, endsAt, rows: [] };
+  const rows = cohortStandings(week, me.tier, me.cohort);
+  const big = rows.length >= ZONE * 2;
+  return {
+    joined: true,
+    tier: me.tier,
+    tierName: LEAGUE_TIERS[me.tier],
+    tiers: LEAGUE_TIERS,
+    endsAt,
+    promoteTop: me.tier < LEAGUE_TIERS.length - 1 ? ZONE : 0,
+    demoteBottom: big && me.tier > 0 ? ZONE : 0,
+    rows: rows.map((r, i) => ({
+      rank: i + 1,
+      id: maskId(r.user_id),
+      me: r.user_id === userId,
+      handle: r.handle,
+      points: Number(Number(r.points).toFixed(2)),
+      trades: Number(r.trades),
+      wins: Number(r.wins),
+    })),
+  };
 }
 
 export function getUserWithSnaps(userId) {
@@ -440,7 +585,7 @@ export function lockSnapBe(snapId, userId, newSlPx) {
  * settlement: { entryPx?, exitPx, grossPnlUsd?, feeUsd?, netPnlUsd?, verified, reason }
  * When grossPnlUsd is absent, PnL is (exit - entry) * size, used for practice trades priced at the server mid.
  */
-export function closeSnap(snapId, userId, settlement) {
+export function closeSnap(snapId, userId, settlement, ctx = {}) {
   const sRow = db.prepare("SELECT * FROM snaps WHERE id = ? AND user_id = ?").get(snapId, userId);
   if (!sRow) throw new Error("Snap not found");
   if (sRow.status === "CLOSED") {
@@ -506,6 +651,9 @@ export function closeSnap(snapId, userId, settlement) {
     now,
     sRow.user_id
   );
+
+  bumpDayStreak(db.prepare("SELECT * FROM users WHERE id = ?").get(sRow.user_id), now, ctx.tzMin);
+  if (sRow.mode === "PAPER") joinLeague(sRow.user_id, now);
 
   return {
     snap: formatSnapRow(db.prepare("SELECT * FROM snaps WHERE id = ?").get(snapId)),

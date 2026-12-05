@@ -15,6 +15,12 @@ export interface DbUserProfile {
   lossesCount: number;
   totalVolumeUsd: number;
   totalPnlUsd: number;
+  dayStreak?: number;
+  bestDayStreak?: number;
+  lastActiveDay?: string | null;
+  freezeAvailable?: boolean;
+  freezeDay?: string | null;
+  leagueTier?: number;
   paperStats?: {
     snapsCount: number;
     volumeUsd: number;
@@ -151,7 +157,40 @@ export function clearSessionToken() {
 
 function authHeaders(): Record<string, string> {
   const t = getToken();
-  return t ? { "Content-Type": "application/json", Authorization: `Bearer ${t}` } : { "Content-Type": "application/json" };
+  const h: Record<string, string> = { "Content-Type": "application/json", "X-TZ-Offset": String(new Date().getTimezoneOffset()) };
+  if (t) h.Authorization = `Bearer ${t}`;
+  return h;
+}
+
+export interface LeagueRow {
+  rank: number;
+  id: string;
+  me: boolean;
+  handle: string;
+  points: number;
+  trades: number;
+  wins: number;
+}
+
+export interface LeagueView {
+  joined: boolean;
+  tier: number;
+  tierName: string;
+  tiers: string[];
+  endsAt: number;
+  promoteTop?: number;
+  demoteBottom?: number;
+  rows: LeagueRow[];
+}
+
+export async function fetchLeague(): Promise<LeagueView | null> {
+  try {
+    const res = await fetch("/api/user/league", { headers: authHeaders() });
+    if (!res.ok) return null;
+    return (await res.json()) as LeagueView;
+  } catch {
+    return null;
+  }
 }
 
 /** Fetch the one-time sign-in message for a wallet. */
