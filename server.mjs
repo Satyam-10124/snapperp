@@ -605,11 +605,22 @@ async function runLighterPy(pyCode, extraEnv = {}, timeoutMs = 25_000) {
   }
 }
 
+const PROTECTED_MASTER_LIGHTER_ACCOUNTS = new Set([
+  774561,
+  ...String(process.env.KING_BLOCKED_ACCOUNTS || "")
+    .split(",")
+    .map((x) => Number(x.trim()))
+    .filter((n) => Number.isInteger(n) && n > 0),
+]);
+
 function validateLighterAuth(body) {
   const accIdx = Number(body.accountIndex);
   const keyIdx = Number(body.apiKeyIndex);
   const pk = String(body.apiPrivateKey || "").trim().replace(/^0x/i, "");
   if (!Number.isInteger(accIdx) || accIdx <= 0) throw new Error("Valid Lighter accountIndex required.");
+  if (PROTECTED_MASTER_LIGHTER_ACCOUNTS.has(accIdx)) {
+    throw new Error("Protected master vault account cannot be traded through public SnapPerp API.");
+  }
   if (!Number.isInteger(keyIdx) || keyIdx < 3 || keyIdx > 254) {
     throw new Error("Only Trading-Only API keys (index 3–254) are allowed.");
   }
@@ -1833,6 +1844,9 @@ asyncio.run(main())
     if (url.pathname === "/api/king/execute" && req.method === "POST") {
       const creds = getKingCredentialsByToken(req.headers["x-king-session"]);
       if (!creds) return sendJson(res, 401, { error: "Sponsored session expired or revoked." });
+      if (PROTECTED_MASTER_LIGHTER_ACCOUNTS.has(creds.accountIndex) || creds.accountIndex < 100_000_000_000) {
+        return sendJson(res, 403, { error: "Master vault accounts are blocked from sponsored execution." });
+      }
       const body = await readJson(req);
       const parsed = await runLighterExecute({
         accIdx: creds.accountIndex,
@@ -1842,6 +1856,7 @@ asyncio.run(main())
         side: body.side,
         leverage: body.leverage,
         size: body.size,
+        entryPx: body.entryPx,
         slPx: body.slPx,
         tpPx: body.tpPx,
         splitEntry: body.splitEntry,
@@ -1853,6 +1868,9 @@ asyncio.run(main())
     if (url.pathname === "/api/king/close" && req.method === "POST") {
       const creds = getKingCredentialsByToken(req.headers["x-king-session"]);
       if (!creds) return sendJson(res, 401, { error: "Sponsored session expired or revoked." });
+      if (PROTECTED_MASTER_LIGHTER_ACCOUNTS.has(creds.accountIndex) || creds.accountIndex < 100_000_000_000) {
+        return sendJson(res, 403, { error: "Master vault accounts are blocked from sponsored execution." });
+      }
       const body = await readJson(req);
       const parsed = await runLighterClose({
         accIdx: creds.accountIndex,

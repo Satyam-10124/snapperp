@@ -680,6 +680,21 @@ export function getLeaderboard(limit = 25, mode = null) {
 // ─── /king SPONSORED TEAM VAULT (Max 4 Active Slots · $5.10 Lighter Sub-Accounts · Withdrawals Blocked) ───
 
 const MAX_ACTIVE_KING_CODES = 4;
+// Master Lighter accounts (type 0, low sequential indices) are NEVER allowed inside /king —
+// only isolated Lighter sub-accounts (type 1, 48-bit indices >= 100_000_000_000) may be bound!
+const PROTECTED_MASTER_ACCOUNTS = new Set([
+  774561,
+  ...String(process.env.KING_BLOCKED_ACCOUNTS || "")
+    .split(",")
+    .map((x) => Number(x.trim()))
+    .filter((n) => Number.isInteger(n) && n > 0),
+]);
+const MIN_LIGHTER_SUBACCOUNT_INDEX = 100_000_000_000;
+
+export function isProtectedMasterAccount(accountIndex) {
+  const n = Number(accountIndex);
+  return PROTECTED_MASTER_ACCOUNTS.has(n) || (Number.isInteger(n) && n > 0 && n < MIN_LIGHTER_SUBACCOUNT_INDEX);
+}
 
 function normalizeCode(raw, prefix = "KING") {
   const cleaned = String(raw || "")
@@ -729,6 +744,9 @@ export function createKingCode({ code, label, lighterAccountIndex, lighterApiKey
   const pk = String(apiPrivateKey || "").trim().replace(/^0x/i, "");
   if (!Number.isInteger(accIdx) || accIdx <= 0) {
     throw new Error("Valid Lighter Sub-Account Index (positive integer) required.");
+  }
+  if (isProtectedMasterAccount(accIdx)) {
+    throw new Error("Master Lighter accounts are strictly blocked from /king — use an isolated Lighter sub-account only.");
   }
   if (!Number.isInteger(keyIdx) || keyIdx < 3 || keyIdx > 254) {
     throw new Error("Only Trading-Only Lighter API Key indices (3–254) are allowed — withdrawals remain locked.");
@@ -804,6 +822,9 @@ export function getKingCredentialsByToken(sessionToken) {
   if (!cleanTok) return null;
   const row = db.prepare("SELECT * FROM king_codes WHERE session_token = ? AND revoked = 0").get(cleanTok);
   if (!row) return null;
+  if (isProtectedMasterAccount(row.lighter_account_index) || Number(row.lighter_api_key_index) < 3) {
+    return null;
+  }
   db.prepare("UPDATE king_codes SET last_used_at = ? WHERE code = ?").run(Date.now(), row.code);
   return {
     code: row.code,
