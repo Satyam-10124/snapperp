@@ -17,7 +17,7 @@ export function initialTheme(): Theme {
 export function applyTheme(theme: Theme, persist = false) {
   const root = document.documentElement;
   root.classList.toggle("dark", theme === "dark");
-  document.querySelector('meta[name="theme-color"]')?.setAttribute("content", theme === "dark" ? "#1C1511" : "#F1ECFF");
+  document.querySelector('meta[name="theme-color"]')?.setAttribute("content", theme === "dark" ? "#16122B" : "#F1ECFF");
   if (persist) {
     try {
       localStorage.setItem(KEY, theme);

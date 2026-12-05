@@ -46,10 +46,8 @@ const TV_INTERVAL_MAP: Record<CandleInterval, string> = {
 };
 
 function chartTheme() {
-  const dark = document.documentElement.classList.contains("dark");
-  return dark
-    ? { bg: "#2A201A", text: "#C9B49A", grid: "rgba(255,243,223,0.06)", ink: "#FFF3DF", border: "rgba(255,243,223,0.16)", candleEdge: "#120D0A" }
-    : { bg: "#FAF8FF", text: "#56507A", grid: "rgba(22,18,43,0.065)", ink: "#16122B", border: "rgba(22,18,43,0.16)", candleEdge: "#16122B" };
+  // The chart lives inside a light sticker card in both themes, so it always uses the light palette.
+  return { bg: "#FAF8FF", text: "#56507A", grid: "rgba(22,18,43,0.065)", ink: "#16122B", border: "rgba(22,18,43,0.16)", candleEdge: "#16122B" };
 }
 
 export default function CandleChart({

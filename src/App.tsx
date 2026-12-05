@@ -1617,15 +1617,15 @@ export function App() {
           mobileOffset={{ top: 150 }}
           visibleToasts={2}
           toastOptions={{
-            classNames: { description: "!text-[rgb(var(--c-muted))] !font-bold" },
+            classNames: { description: "!text-[#56507A] !font-bold" },
             style: {
-              border: "2.5px solid rgb(var(--c-line))",
+              border: "2.5px solid #16122B",
               boxShadow: "4px 4px 0 rgb(var(--c-shadow))",
               borderRadius: 18,
               fontFamily: "Nunito, system-ui, sans-serif",
               fontWeight: 800,
-              color: "rgb(var(--c-ink))",
-              background: "rgb(var(--c-card))",
+              color: "#16122B",
+              background: "#FFFFFF",
             },
           }}
         />

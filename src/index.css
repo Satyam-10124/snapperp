@@ -28,36 +28,60 @@
   color-scheme: light;
 }
 
+/* Night mode = "stickers on a night sky": the canvas goes deep navy, the cards stay bright pastel stickers.
+   Root tokens describe the canvas; every card-like surface re-scopes back to the light sticker palette below. */
 .dark {
-  --c-ground: 28 21 17;
-  --c-card: 42 32 26;
-  --c-night: 18 13 10;
-  --c-ink: 255 243 223;
-  --c-line: 255 243 223;
-  --c-shadow: 107 74 38;
-  --c-muted: 201 180 154;
-  --c-lilac: 58 44 34;
-  --c-lilac-deep: 74 56 42;
-  --c-aqua: 120 236 214;
-  --c-lemon: 255 201 74;
+  --c-ground: 22 18 43;
+  --c-card: 255 255 255;
+  --c-night: 12 10 26;
+  --c-ink: 246 243 255;
+  --c-line: 246 243 255;
+  --c-shadow: 255 228 92;
+  --c-muted: 186 182 214;
+  --c-lilac: 228 219 255;
+  --c-lilac-deep: 212 199 255;
+  --c-aqua: 151 252 228;
+  --c-lemon: 255 228 92;
   --c-long: 61 220 151;
-  --c-long-tint: 22 66 48;
-  --c-long-ink: 128 236 186;
-  --c-short: 255 138 122;
-  --c-short-tint: 82 34 30;
-  --c-short-ink: 255 170 155;
-  --c-ice: 26 52 60;
+  --c-long-tint: 195 248 226;
+  --c-long-ink: 120 236 186;
+  --c-short: 255 122 122;
+  --c-short-tint: 255 214 214;
+  --c-short-ink: 255 160 150;
+  --c-ice: 210 244 255;
   --c-honey: 201 143 90;
-  --c-peach: 92 60 36;
-  --c-dots: 255 243 223;
+  --c-peach: 255 224 194;
+  --c-dots: 246 243 255;
   color-scheme: dark;
 }
 
-/* Bright accent fills always carry dark text and outlines, in both themes */
-.dark .bg-lemon, .dark .bg-aqua, .dark .bg-long, .dark .bg-short {
-  --c-ink: 43 33 24;
-  --c-muted: 96 78 60;
-  color: rgb(var(--c-ink));
+/* Sticker surfaces carry the light palette inside them, so everything nested reads navy-on-pastel */
+.dark :is(.bg-card, .bg-ice, .bg-lilac, .bg-lilac-deep, .bg-long-tint,
+  .bg-short-tint, .bg-peach, .bg-aqua, .bg-lemon, .bg-long, .bg-short, .holo-card,
+  [class^="bg-card/"], [class*=" bg-card/"], [class^="bg-ice/"], [class*=" bg-ice/"], [class^="bg-lilac/"], [class*=" bg-lilac/"],
+  [class^="bg-long-tint/"], [class*=" bg-long-tint/"], [class^="bg-short-tint/"], [class*=" bg-short-tint/"],
+  [class^="bg-aqua/"], [class*=" bg-aqua/"], [class^="bg-lemon/"], [class*=" bg-lemon/"]) {
+  --c-ground: 241 236 255;
+  --c-card: 255 255 255;
+  --c-ink: 22 18 43;
+  --c-line: 22 18 43;
+  --c-muted: 86 80 122;
+  --c-long-ink: 20 107 76;
+  --c-short-ink: 158 58 46;
+  --c-dots: 22 18 43;
+}
+/* Default text colour inside stickers sits in the components layer, so explicit text-* utilities still win */
+@layer components {
+  .dark :where(.bg-card, .bg-ice, .bg-lilac, .bg-lilac-deep, .bg-long-tint, .bg-short-tint, .bg-peach, .bg-aqua,
+    .bg-lemon, .bg-long, .bg-short, .holo-card) {
+    color: rgb(var(--c-ink));
+  }
+}
+/* ...except the always-dark panels, which keep light text */
+.dark :is(.bg-night) {
+  --c-ink: 246 243 255;
+  --c-line: 246 243 255;
+  --c-muted: 186 182 214;
 }
 
 /* Legacy aliases used by older rules */
@@ -196,8 +220,8 @@
 }
 
 .dark .live-desk-bg {
-  background-color: #0f1d17;
-  background-image: radial-gradient(rgba(61, 220, 151, 0.10) 1.5px, transparent 1.5px);
+  background-color: #0b2620;
+  background-image: radial-gradient(rgba(151, 252, 228, 0.12) 1.5px, transparent 1.5px);
 }
 .dark .practice-arena-bg {
   background-color: rgb(var(--c-ground));
@@ -208,18 +232,13 @@
 .dark body {
   background-image:
     radial-gradient(rgb(var(--c-dots) / 0.08) 1.5px, transparent 1.5px),
-    radial-gradient(60% 40% at 85% 0%, rgb(255 201 74 / 0.12), transparent 70%),
-    radial-gradient(50% 35% at 0% 100%, rgb(255 138 122 / 0.07), transparent 70%);
+    radial-gradient(60% 40% at 85% 0%, rgb(151 252 228 / 0.10), transparent 70%),
+    radial-gradient(50% 35% at 0% 100%, rgb(255 228 92 / 0.08), transparent 70%);
   background-size: 22px 22px, 100% 100%, 100% 100%;
   background-attachment: scroll, fixed, fixed;
 }
 .dark .ted {
-  filter: drop-shadow(0 0 8px rgb(255 201 74 / 0.35));
-}
-.dark .sticker,
-.dark .sticker-sm,
-.dark .sticker-lg {
-  border-color: rgb(var(--c-line) / 0.9);
+  filter: drop-shadow(0 0 10px rgb(255 228 92 / 0.28));
 }
 @media (prefers-reduced-motion: reduce) {
   .animate-float { animation: none; }
