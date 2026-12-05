@@ -83,7 +83,7 @@ import {
   withdrawUsdcFromLighterViaRelay,
   type UserChainBalances,
 } from "./lib/funds";
-import { playSfx } from "./lib/sfx";
+import { initAudioUnlock, playSfx } from "./lib/sfx";
 import Teddy, { type TeddyMood } from "./components/Teddy";
 import BottomNav, { type AppTab } from "./components/BottomNav";
 import { StreakPill, shortAddr, fmtPnl } from "./components/Bits";
@@ -455,10 +455,11 @@ export function App() {
     [applySession, refreshAccountAndChains]
   );
 
-  // Boot: Telegram expand, EIP-6963 discovery, silent wallet session restore, & DB sync
+  // Boot: Telegram expand, iOS/mobile audio unlock, EIP-6963 discovery, silent wallet restore, & DB sync
   useEffect(() => {
     window.Telegram?.WebApp?.ready?.();
     window.Telegram?.WebApp?.expand?.();
+    const stopAudioUnlock = initAudioUnlock();
 
     const stopDiscovery = initWalletDiscovery((list) => setDiscoveredWallets(list));
     setDiscoveredWallets(getDiscoveredWallets());
@@ -531,7 +532,10 @@ export function App() {
       refreshGlobalTables();
     });
 
-    return () => stopDiscovery();
+    return () => {
+      stopDiscovery();
+      stopAudioUnlock();
+    };
   }, [applySession, refreshAccountAndChains, refreshGlobalTables]);
 
   // Listen for live account switches / disconnects on active EIP-1193 provider (mobile Safari background-safe!)
@@ -1716,6 +1720,7 @@ export function App() {
                 <button
                   key={t.id}
                   onClick={() => {
+                    playSfx("tap", sfxOn);
                     if (t.id === "access") openAccessView(accessSection);
                     else {
                       setTab(t.id);
@@ -1748,8 +1753,14 @@ export function App() {
                 {theme === "dark" ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
               </button>
               <button
-                onClick={() => setSfxOn((s) => !s)}
-                title={sfxOn ? "Mute sounds" : "Enable sounds"}
+                onClick={() => {
+                  setSfxOn((s) => {
+                    const next = !s;
+                    if (next) playSfx("sparkle", true);
+                    return next;
+                  });
+                }}
+                title={sfxOn ? "Mute sounds" : "Enable cute sounds"}
                 className="w-9 h-9 rounded-full bg-white text-ink sticker-sm press flex items-center justify-center"
               >
                 {sfxOn ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4 text-muted" />}
@@ -2170,7 +2181,15 @@ export function App() {
           </aside>
         </main>
 
-        <BottomNav tab={tab} setTab={setTab} liveCount={liveCount} winsCount={winsCount} />
+        <BottomNav
+          tab={tab}
+          setTab={(t) => {
+            playSfx("tap", sfxOn);
+            setTab(t);
+          }}
+          liveCount={liveCount}
+          winsCount={winsCount}
+        />
 
         <WalletConnectModal
           open={connectModalOpen}
@@ -2211,8 +2230,14 @@ export function App() {
 
         {showOnboarding && (
           <Onboarding
-            onDone={() => setShowOnboarding(false)}
-            onConnectWallet={() => setConnectModalOpen(true)}
+            onDone={() => {
+              playSfx("sparkle", sfxOn);
+              setShowOnboarding(false);
+            }}
+            onConnectWallet={() => {
+              playSfx("tap", sfxOn);
+              setConnectModalOpen(true);
+            }}
           />
         )}
 
