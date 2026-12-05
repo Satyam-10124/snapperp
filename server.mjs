@@ -457,7 +457,9 @@ async function computeUnifiedWalls() {
         const prev = Number(c.prevDayPx || mid || 1);
         if (mid > 0) mids[u.name] = mid;
         hlInfoByCoin.set(u.name, {
-          idx: isXyz ? -1 : idx,
+          // Hyperliquid HIP-3 xyz dex has dexIndex=1 -> exact on-chain assetId = 100000 + 1*10000 + idx
+          idx: isXyz ? 110000 + idx : idx,
+          onlyIsolated: Boolean(u.onlyIsolated || u.marginMode === "noCross"),
           szDecimals: Number(u.szDecimals ?? 2),
           maxLeverage: Number(u.maxLeverage ?? 10),
           midPx: mid,
@@ -623,7 +625,8 @@ async function computeUnifiedWalls() {
           symbol: item.symbol,
           category: item.category,
           hlCoin: item.hlCoin,
-          hlExecutable: item.hlDex === null,
+          hlExecutable: (hlMeta?.idx ?? -1) >= 0,
+          hlOnlyIsolated: Boolean(hlMeta?.onlyIsolated),
           lighterMarketId: item.marketId,
           hlAssetIndex: hlMeta?.idx ?? -1,
           szDecimals: hlMeta?.szDecimals ?? 2,

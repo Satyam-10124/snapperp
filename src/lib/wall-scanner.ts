@@ -13,6 +13,7 @@ export interface MarketWallSnapshot {
   category: AssetCategory;
   hlCoin?: string;
   hlExecutable?: boolean;
+  hlOnlyIsolated?: boolean;
   lighterMarketId?: number;
   hlAssetIndex: number;
   szDecimals: number;

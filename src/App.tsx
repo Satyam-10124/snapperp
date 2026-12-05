@@ -35,13 +35,14 @@ import {
   executeRealHlScalp,
   fetchFastHlMids,
   fetchRealHlAccount,
-  fetchRealHlFills,
+  fetchRealHlLifetimeStats,
   fetchRealTradeSettlement,
   ratchetRealStopToBreakeven,
   transferSpotToPerp,
   withdrawUsdcFromHyperliquid,
   type LiveHlAccountState,
   type LiveHlFill,
+  type LiveHlLifetimeStats,
   type LiveHlPosition,
 } from "./lib/hyperliquid";
 import {
@@ -162,9 +163,11 @@ export function App() {
   // Real Money Exchange Accounts (Hyperliquid Unified + Lighter 0% Fee + On-chain USDC)
   const [hlAccount, setHlAccount] = useState<LiveHlAccountState | null>(null);
   const [hlFills, setHlFills] = useState<LiveHlFill[]>([]);
+  const [hlLifetime, setHlLifetime] = useState<LiveHlLifetimeStats | null>(null);
   const [lighterAccount, setLighterAccount] = useState<LiveLighterAccountState | null>(null);
   const [lighterCreds, setLighterCreds] = useState<LighterCredentials | null>(null);
   const [chainBalances, setChainBalances] = useState<UserChainBalances | null>(null);
+  const userPickedVenueRef = useRef<boolean>(false);
 
   const [busySnap, setBusySnap] = useState<boolean>(false);
   const [busyAction, setBusyAction] = useState<string | null>(null);
@@ -227,16 +230,24 @@ export function App() {
     async (addr: Address) => {
       const idxMap: Record<string, number> = {};
       for (const m of marketsRef.current) idxMap[m.symbol] = m.hlAssetIndex;
-      const [hl, lt, chains, fills] = await Promise.all([
+      const [hl, lt, chains, lifetime] = await Promise.all([
         fetchRealHlAccount(addr, midsRef.current, idxMap).catch(() => null),
         fetchLiveLighterAccount(addr).catch(() => null),
         fetchUserChainBalances(addr).catch(() => null),
-        fetchRealHlFills(addr, 40).catch(() => []),
+        fetchRealHlLifetimeStats(addr).catch(() => null),
       ]);
       if (lt) setLighterAccount(lt);
+
+      // Smart Auto-DEX Selection: if user hasn't manually picked a venue, auto-select whichever DEX actually has funds!
+      if (!userPickedVenueRef.current) {
+        const hlFree = hl?.accountValue ?? 0;
+        const ltFree = lt?.available ?? chains?.lighterAvailable ?? 0;
+        if (hlFree >= 1.5 && ltFree < 1) setLiveVenue("hyperliquid");
+        else if (ltFree >= 1.5 && hlFree < 1) setLiveVenue("lighter");
+      }
+
       if (hl) {
         setHlAccount(hl);
-        // Auto-reconcile any LIVE Hyperliquid snaps that closed on-chain (TP/SL hit)
         const activeCoins = new Set(hl.positions.map((p) => p.coin));
         for (const s of openSnapsRef.current) {
           if (s.mode !== "LIVE" || s.venue === "lighter" || s.status !== "OPEN") continue;
@@ -268,7 +279,10 @@ export function App() {
         }
       }
       if (chains) setChainBalances(chains);
-      setHlFills(fills);
+      if (lifetime) {
+        setHlLifetime(lifetime);
+        setHlFills(lifetime.rawFills);
+      }
     },
     [applySession, refreshGlobalTables, sfxOn]
   );
@@ -810,9 +824,8 @@ export function App() {
         await Promise.all([refreshAccountAndChains(walletAddress), refreshGlobalTables("LIVE")]);
         setTab("live");
       } else {
-        if (plan.market.hlExecutable === false) {
-          setLiveVenue("lighter");
-          toast(`${plan.market.symbol} trades at 0.00% fee on Lighter L2 — switched venue to ⚡ Lighter!`);
+        if (plan.market.hlAssetIndex < 0) {
+          toast(`${plan.market.symbol} is not listed on Hyperliquid — switch venue to ⚡ Lighter!`);
           return;
         }
         if (!walletClient) {
@@ -1211,12 +1224,30 @@ export function App() {
             )}
 
             {isLiveMode && (
-              <button
-                onClick={() => setLiveVenue((v) => (v === "lighter" ? "hyperliquid" : "lighter"))}
-                className={`chip press ${liveVenue === "lighter" ? "bg-long-tint text-long-ink" : "bg-aqua"}`}
-              >
-                {liveVenue === "lighter" ? "⚡ Lighter (0% Fee)" : "💧 Hyperliquid L1"}
-              </button>
+              <div className="inline-flex items-center gap-1 bg-white p-0.5 rounded-full border-2 border-ink shrink-0">
+                <button
+                  onClick={() => {
+                    userPickedVenueRef.current = true;
+                    setLiveVenue("hyperliquid");
+                  }}
+                  className={`px-2.5 py-0.5 rounded-full text-[11px] font-black transition-colors ${
+                    liveVenue === "hyperliquid" ? "bg-aqua text-ink border border-ink" : "text-muted"
+                  }`}
+                >
+                  💧 HL ${(hlAccount?.accountValue ?? 0).toFixed(2)}
+                </button>
+                <button
+                  onClick={() => {
+                    userPickedVenueRef.current = true;
+                    setLiveVenue("lighter");
+                  }}
+                  className={`px-2.5 py-0.5 rounded-full text-[11px] font-black transition-colors ${
+                    liveVenue === "lighter" ? "bg-long-tint text-long-ink border border-ink" : "text-muted"
+                  }`}
+                >
+                  ⚡ Lighter 0% · ${(lighterAccount?.collateral ?? 0).toFixed(2)}
+                </button>
+              </div>
             )}
 
             <button onClick={() => setTab("wallet")} className="chip bg-white ml-auto press">
@@ -1269,7 +1300,10 @@ export function App() {
                     loading={loadingWalls}
                     mode={mode}
                     liveVenue={liveVenue}
-                    onChangeLiveVenue={setLiveVenue}
+                    onChangeLiveVenue={(v) => {
+                      userPickedVenueRef.current = true;
+                      setLiveVenue(v);
+                    }}
                     lighterAvailable={lighterAccount?.available ?? chainBalances?.lighterAvailable ?? 0}
                     hlAvailable={hlAccount?.withdrawable ?? 0}
                     liveAccountValue={activeVenueFreeUsd}
@@ -1291,6 +1325,7 @@ export function App() {
                       myOpenSnaps={openSnaps}
                       myClosedSnaps={closedSnaps}
                       hlFills={hlFills}
+                      hlLifetime={hlLifetime}
                       recentGlobalSnaps={recentGlobalSnaps}
                       leaderboard={leaderboard}
                       userRefCode={dbUser?.refCode || "SNAPPERP"}
@@ -1425,6 +1460,7 @@ export function App() {
               myOpenSnaps={openSnaps}
               myClosedSnaps={closedSnaps}
               hlFills={hlFills}
+              hlLifetime={hlLifetime}
               recentGlobalSnaps={recentGlobalSnaps}
               leaderboard={leaderboard}
               userRefCode={dbUser?.refCode || "SNAPPERP"}

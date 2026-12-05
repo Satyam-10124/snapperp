@@ -2,7 +2,7 @@ import { Fragment, useState } from "react";
 import { Share2, Trophy, Activity, Layers, ArrowUpRight, RefreshCw, CheckCircle2, CandlestickChart } from "lucide-react";
 import type { AssetCategory, MacroRegimeSnapshot, MarketWallSnapshot } from "../lib/wall-scanner";
 import type { DbSnapRecord, LeaderboardResponse } from "../lib/api";
-import type { LiveHlFill } from "../lib/hyperliquid";
+import type { LiveHlFill, LiveHlLifetimeStats } from "../lib/hyperliquid";
 import CandleChart from "./CandleChart";
 import { Flame, fmtPx, fmtPnl, shortAddr } from "./Bits";
 
@@ -28,6 +28,7 @@ export default function TradingTablesView({
   myOpenSnaps,
   myClosedSnaps,
   hlFills,
+  hlLifetime,
   recentGlobalSnaps,
   leaderboard,
   userRefCode,
@@ -43,6 +44,7 @@ export default function TradingTablesView({
   myOpenSnaps: DbSnapRecord[];
   myClosedSnaps: DbSnapRecord[];
   hlFills: LiveHlFill[];
+  hlLifetime: LiveHlLifetimeStats | null;
   recentGlobalSnaps: DbSnapRecord[];
   leaderboard: LeaderboardResponse | null;
   userRefCode: string;
@@ -55,6 +57,7 @@ export default function TradingTablesView({
   const [snapFilter, setSnapFilter] = useState<"ALL" | "OPEN" | "WINS">("ALL");
   const [catFilter, setCatFilter] = useState<"all" | AssetCategory>("all");
   const [chartSnapId, setChartSnapId] = useState<string | null>(null);
+  const [hlView, setHlView] = useState<"trades" | "fills">("trades");
 
   const visibleMarkets =
     catFilter === "all" ? markets : markets.filter((m) => m.category === catFilter);
@@ -98,7 +101,7 @@ export default function TradingTablesView({
               ? [
                   {
                     id: "hlfills" as const,
-                    label: `HL Fills (${hlFills.length})`,
+                    label: `Lifetime PnL (${hlLifetime?.closedTradesCount ?? hlFills.length})`,
                     icon: <CheckCircle2 className="w-3.5 h-3.5" />,
                   },
                 ]
@@ -407,67 +410,204 @@ export default function TradingTablesView({
         </div>
       )}
 
-      {/* TAB 2B: VERIFIED ON-CHAIN HYPERLIQUID FILLS (REAL MODE ONLY) */}
+      {/* TAB 2B: VERIFIED ON-CHAIN LIFETIME PNL & TRADE RECORDS (REAL MODE ONLY) */}
       {subTab === "hlfills" && mode === "LIVE" && (
-        <div className="bg-white rounded-[22px] sticker overflow-hidden">
-          <div className="px-3.5 py-2 bg-aqua border-b-2 border-ink font-display font-bold text-sm flex items-center justify-between">
-            <span>⚡ Verified Hyperliquid L1 Fills</span>
-            <span className="text-[11px] font-extrabold">Exact On-Chain Ledger</span>
-          </div>
-          {hlFills.length === 0 ? (
-            <div className="p-8 text-center text-xs font-extrabold text-muted">
-              Connect your wallet to stream your exact on-chain Hyperliquid L1 fills!
-            </div>
-          ) : (
-            <div className="overflow-x-auto max-h-[340px]">
-              <table className="w-full text-left border-collapse text-xs">
-                <thead>
-                  <tr className="bg-ground border-b border-ink/20 text-[10.5px] uppercase text-muted">
-                    <th className="py-2 px-3 font-black">Fill</th>
-                    <th className="py-2 px-2 font-black">Size @ Px</th>
-                    <th className="py-2 px-2 font-black">Gross PnL</th>
-                    <th className="py-2 px-3 font-black text-right">Fee</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {hlFills.slice(0, 30).map((f, i) => {
-                    const hasClosed = Math.abs(f.closedPnl) > 0;
-                    const green = f.closedPnl >= 0;
-                    return (
-                      <tr key={`${f.hash}-${i}`} className="border-b border-ink/10 hover:bg-ground/50">
-                        <td className="py-2 px-3">
-                          <div className="font-display font-bold text-sm">{f.coin}</div>
-                          <div className="text-[10px] font-bold text-muted">
-                            {f.dir} · {timeAgo(f.time)} ago
-                          </div>
-                        </td>
-                        <td className="py-2 px-2 font-mono text-[11px]">
-                          <div>
-                            {f.sz} @ {fmtPx(f.px)}
-                          </div>
-                          <div className="text-[10px] text-muted">
-                            ${(f.sz * f.px).toFixed(2)} notional
-                          </div>
-                        </td>
-                        <td className="py-2 px-2">
-                          {hasClosed ? (
-                            <span className={`font-display font-bold text-sm ${green ? "text-long-ink" : "text-short-ink"}`}>
-                              {fmtPnl(f.closedPnl)}
-                            </span>
-                          ) : (
-                            <span className="text-[10.5px] font-extrabold text-muted">Opened</span>
-                          )}
-                        </td>
-                        <td className="py-2 px-3 text-right font-mono text-[11px] text-muted">
-                          -${(f.fee + f.builderFee).toFixed(4)}
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
+        <div className="flex flex-col gap-2.5">
+          {hlLifetime && (
+            <div className="bg-white rounded-[22px] sticker p-3 flex flex-col gap-2">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <span className="font-display font-bold text-sm">⚡ Lifetime On-Chain Hyperliquid PnL</span>
+                <span className="text-[10.5px] font-extrabold px-2 py-0.5 rounded-full bg-aqua border border-ink">
+                  {hlLifetime.winRatePct}% WR · {hlLifetime.closedTradesCount} trades · $
+                  {Math.round(hlLifetime.lifetimeVolumeUsd).toLocaleString()} vol
+                </span>
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 text-center">
+                <div className="bg-long-tint/60 rounded-xl py-1.5 px-2 border border-ink/20">
+                  <div className="text-[10px] font-extrabold text-muted">Gross Trading PnL</div>
+                  <div
+                    className={`font-display font-bold text-sm ${
+                      hlLifetime.lifetimeGrossPnl >= 0 ? "text-long-ink" : "text-short-ink"
+                    }`}
+                  >
+                    {fmtPnl(hlLifetime.lifetimeGrossPnl)}
+                  </div>
+                </div>
+                <div className="bg-short-tint/60 rounded-xl py-1.5 px-2 border border-ink/20">
+                  <div className="text-[10px] font-extrabold text-muted">HL Fees Paid</div>
+                  <div className="font-display font-bold text-sm text-short-ink">
+                    -${hlLifetime.lifetimeFees.toFixed(3)}
+                  </div>
+                </div>
+                <div className="bg-ground rounded-xl py-1.5 px-2 border border-ink/20">
+                  <div className="text-[10px] font-extrabold text-muted">Net After Fees</div>
+                  <div
+                    className={`font-display font-bold text-sm ${
+                      hlLifetime.lifetimeNetPnl >= 0 ? "text-long-ink" : "text-short-ink"
+                    }`}
+                  >
+                    {fmtPnl(hlLifetime.lifetimeNetPnl)}
+                  </div>
+                </div>
+                <div className="bg-lemon/70 rounded-xl py-1.5 px-2 border border-ink/20">
+                  <div className="text-[10px] font-extrabold text-muted">Best Single Scalp</div>
+                  <div className="font-display font-bold text-sm text-long-ink truncate">
+                    {hlLifetime.bestTrade
+                      ? `${hlLifetime.bestTrade.coin} ${fmtPnl(hlLifetime.bestTrade.grossPnl)}`
+                      : "—"}
+                  </div>
+                </div>
+              </div>
+              {hlLifetime.lifetimeFees > 0.05 && (
+                <div className="text-[10.5px] font-extrabold text-long-ink bg-long-tint/40 rounded-xl px-2.5 py-1.5 border border-ink/15">
+                  💡 Tip: You paid <strong>${hlLifetime.lifetimeFees.toFixed(2)}</strong> in Hyperliquid taker fees. On{" "}
+                  <strong>Lighter L2 (0.00% fee)</strong>, you keep 100% of your Gross Profit!
+                </div>
+              )}
             </div>
           )}
+
+          <div className="bg-white rounded-[22px] sticker overflow-hidden">
+            <div className="px-3 py-2 bg-aqua border-b-2 border-ink flex items-center justify-between gap-2">
+              <div className="flex gap-1">
+                <button
+                  onClick={() => setHlView("trades")}
+                  className={`px-2.5 py-1 rounded-full text-[11px] font-black border border-ink ${
+                    hlView === "trades" ? "bg-lemon text-ink" : "bg-white text-muted"
+                  }`}
+                >
+                  Completed Trades ({hlLifetime?.completedTrades.length ?? 0})
+                </button>
+                <button
+                  onClick={() => setHlView("fills")}
+                  className={`px-2.5 py-1 rounded-full text-[11px] font-black border border-ink ${
+                    hlView === "fills" ? "bg-lemon text-ink" : "bg-white text-muted"
+                  }`}
+                >
+                  Raw Fills ({hlFills.length})
+                </button>
+              </div>
+              <span className="text-[10.5px] font-extrabold hidden sm:inline">100% On-Chain Verified</span>
+            </div>
+
+            {hlFills.length === 0 ? (
+              <div className="p-8 text-center text-xs font-extrabold text-muted">
+                Connect your wallet to stream your lifetime on-chain Hyperliquid trades &amp; PnL!
+              </div>
+            ) : hlView === "trades" ? (
+              <div className="overflow-x-auto max-h-[320px]">
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead>
+                    <tr className="bg-ground border-b border-ink/20 text-[10.5px] uppercase text-muted">
+                      <th className="py-2 px-3 font-black">Trade</th>
+                      <th className="py-2 px-2 font-black">Size @ Exit</th>
+                      <th className="py-2 px-2 font-black">Gross / Net</th>
+                      <th className="py-2 px-3 font-black text-right">Share</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {(hlLifetime?.completedTrades || []).map((t) => {
+                      const green = t.grossPnl >= 0;
+                      const shareTxt = `${t.coin} ${t.side} scalp on SnapPerp · ${fmtPnl(t.grossPnl)} (${t.size} ${t.coin} @ $${t.exitPx}) 🧸⚡`;
+                      const shareLink = `${APP_ORIGIN}/?ref=${encodeURIComponent(userRefCode)}`;
+                      return (
+                        <tr key={t.id} className="border-b border-ink/10 hover:bg-ground/50">
+                          <td className="py-2 px-3">
+                            <div className="font-display font-bold text-sm flex items-center gap-1.5">
+                              {t.coin}
+                              <span
+                                className={`text-[9.5px] font-extrabold px-1.5 py-0.5 rounded-full border border-ink ${
+                                  t.side === "LONG" ? "bg-long-tint text-long-ink" : "bg-short-tint text-short-ink"
+                                }`}
+                              >
+                                {t.side}
+                              </span>
+                            </div>
+                            <div className="text-[10px] font-bold text-muted">{timeAgo(t.time)} ago</div>
+                          </td>
+                          <td className="py-2 px-2 font-mono text-[11px]">
+                            <div>
+                              {t.size} @ {fmtPx(t.exitPx)}
+                            </div>
+                            <div className="text-[10px] text-muted">${t.notionalUsd.toFixed(2)} ntl</div>
+                          </td>
+                          <td className="py-2 px-2">
+                            <div className={`font-display font-bold text-sm ${green ? "text-long-ink" : "text-short-ink"}`}>
+                              {fmtPnl(t.grossPnl)}
+                            </div>
+                            <div className="text-[10px] font-mono text-muted">
+                              net {fmtPnl(t.netPnl)}
+                            </div>
+                          </td>
+                          <td className="py-2 px-3 text-right">
+                            <button
+                              onClick={() =>
+                                window.open(
+                                  `https://x.com/intent/post?text=${encodeURIComponent(shareTxt)}&url=${encodeURIComponent(shareLink)}`,
+                                  "_blank",
+                                  "noopener,noreferrer"
+                                )
+                              }
+                              className="px-2 py-1 rounded-xl bg-lemon border-2 border-ink font-extrabold text-[10.5px] press inline-flex items-center gap-1"
+                            >
+                              <Share2 className="w-3 h-3" /> X
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            ) : (
+              <div className="overflow-x-auto max-h-[320px]">
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead>
+                    <tr className="bg-ground border-b border-ink/20 text-[10.5px] uppercase text-muted">
+                      <th className="py-2 px-3 font-black">Fill</th>
+                      <th className="py-2 px-2 font-black">Size @ Px</th>
+                      <th className="py-2 px-2 font-black">Gross PnL</th>
+                      <th className="py-2 px-3 font-black text-right">Fee</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {hlFills.slice(0, 40).map((f, i) => {
+                      const hasClosed = Math.abs(f.closedPnl) > 0;
+                      const green = f.closedPnl >= 0;
+                      return (
+                        <tr key={`${f.hash}-${i}`} className="border-b border-ink/10 hover:bg-ground/50">
+                          <td className="py-2 px-3">
+                            <div className="font-display font-bold text-sm">{f.coin}</div>
+                            <div className="text-[10px] font-bold text-muted">
+                              {f.dir} · {timeAgo(f.time)} ago
+                            </div>
+                          </td>
+                          <td className="py-2 px-2 font-mono text-[11px]">
+                            <div>
+                              {f.sz} @ {fmtPx(f.px)}
+                            </div>
+                            <div className="text-[10px] text-muted">${(f.sz * f.px).toFixed(2)} ntl</div>
+                          </td>
+                          <td className="py-2 px-2">
+                            {hasClosed ? (
+                              <span className={`font-display font-bold text-sm ${green ? "text-long-ink" : "text-short-ink"}`}>
+                                {fmtPnl(f.closedPnl)}
+                              </span>
+                            ) : (
+                              <span className="text-[10.5px] font-extrabold text-muted">Opened</span>
+                            )}
+                          </td>
+                          <td className="py-2 px-3 text-right font-mono text-[11px] text-muted">
+                            -${(f.fee + f.builderFee).toFixed(4)}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
         </div>
       )}
 

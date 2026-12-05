@@ -150,57 +150,80 @@ export async function fetchRealHlAccount(
   mids: Record<string, number>,
   assetIndexMap: Record<string, number>
 ): Promise<LiveHlAccountState> {
-  const [state, spotState, abstraction, extraAgents, openOrders, maxFee] = await Promise.all([
-    hlInfo.clearinghouseState({ user: address }),
-    hlInfoRaw<{ balances?: Array<{ coin: string; total: string; hold: string }> }>({
-      type: "spotClearinghouseState",
-      user: address,
-    }),
-    hlInfoRaw<string>({ type: "userAbstraction", user: address }),
-    hlInfoRaw<Array<{ name?: string; address: string; validUntil?: number }>>({
-      type: "extraAgents",
-      user: address,
-    }),
-    hlInfo.openOrders({ user: address }),
-    BUILDER_ADDRESS !== ZERO_ADDR
-      ? hlInfo.maxBuilderFee({ user: address, builder: BUILDER_ADDRESS }).catch(() => 0)
-      : Promise.resolve(0),
-  ]);
+  const [state, xyzState, spotState, abstraction, extraAgents, openOrders, xyzOpenOrders, maxFee] =
+    await Promise.all([
+      hlInfo.clearinghouseState({ user: address }),
+      hlInfoRaw<any>({ type: "clearinghouseState", user: address, dex: "xyz" }),
+      hlInfoRaw<{ balances?: Array<{ coin: string; total: string; hold: string }> }>({
+        type: "spotClearinghouseState",
+        user: address,
+      }),
+      hlInfoRaw<string>({ type: "userAbstraction", user: address }),
+      hlInfoRaw<Array<{ name?: string; address: string; validUntil?: number }>>({
+        type: "extraAgents",
+        user: address,
+      }),
+      hlInfo.openOrders({ user: address }),
+      hlInfoRaw<any[]>({ type: "openOrders", user: address, dex: "xyz" }),
+      BUILDER_ADDRESS !== ZERO_ADDR
+        ? hlInfo.maxBuilderFee({ user: address, builder: BUILDER_ADDRESS }).catch(() => 0)
+        : Promise.resolve(0),
+    ]);
 
   const positions: LiveHlPosition[] = [];
   let totalUpnl = 0;
 
-  for (const ap of state.assetPositions || []) {
-    const p = ap.position;
-    const szi = Number(p.szi || 0);
-    if (szi === 0) continue;
-    const entryPx = Number(p.entryPx || 0);
-    const markPx = mids[p.coin] || entryPx;
-    const uPnL = Number(p.unrealizedPnl || 0);
-    totalUpnl += uPnL;
-    positions.push({
-      coin: p.coin,
-      assetIndex: assetIndexMap[p.coin] ?? 0,
-      side: szi > 0 ? "LONG" : "SHORT",
-      size: Math.abs(szi),
-      entryPx,
-      markPx,
-      uPnL,
-      leverage: Number(p.leverage?.value || 1),
-      liqPx: p.liquidationPx ? Number(p.liquidationPx) : null,
-    });
-  }
+  const xyzDisplayMap: Record<string, string> = {
+    "xyz:GOLD": "XAU",
+    "xyz:SILVER": "XAG",
+    "xyz:NVDA": "NVDA",
+    "xyz:TSLA": "TSLA",
+    "xyz:PLTR": "PLTR",
+    "xyz:COIN": "COIN",
+    "xyz:MSTR": "MSTR",
+    "xyz:AAPL": "AAPL",
+  };
+
+  const ingestPositions = (apList: any[]) => {
+    for (const ap of apList || []) {
+      const p = ap.position;
+      const szi = Number(p.szi || 0);
+      if (szi === 0) continue;
+      const rawCoin = String(p.coin || "");
+      const displayCoin = xyzDisplayMap[rawCoin] || rawCoin;
+      const entryPx = Number(p.entryPx || 0);
+      const markPx = mids[displayCoin] || mids[rawCoin] || entryPx;
+      const uPnL = Number(p.unrealizedPnl || 0);
+      totalUpnl += uPnL;
+      positions.push({
+        coin: displayCoin,
+        assetIndex: assetIndexMap[displayCoin] ?? assetIndexMap[rawCoin] ?? 0,
+        side: szi > 0 ? "LONG" : "SHORT",
+        size: Math.abs(szi),
+        entryPx,
+        markPx,
+        uPnL,
+        leverage: Number(p.leverage?.value || 1),
+        liqPx: p.liquidationPx ? Number(p.liquidationPx) : null,
+      });
+    }
+  };
+
+  ingestPositions(state.assetPositions || []);
+  ingestPositions(xyzState?.assetPositions || []);
 
   const usdcSpot = (spotState?.balances || []).find((b) => b.coin === "USDC");
   const spotUsdcTotal = Number(usdcSpot?.total || 0);
   const spotUsdcHold = Number(usdcSpot?.hold || 0);
   const spotUsdcAvailable = Math.max(0, spotUsdcTotal - spotUsdcHold);
 
-  const perpAccountValue = Number(state.marginSummary?.accountValue || 0);
-  const perpWithdrawable = Number(state.withdrawable || 0);
+  const perpAccountValue =
+    Number(state.marginSummary?.accountValue || 0) +
+    Number(xyzState?.marginSummary?.accountValue || 0);
+  const perpWithdrawable =
+    Number(state.withdrawable || 0) + Number(xyzState?.withdrawable || 0);
   const isUnified = abstraction === "unifiedAccount";
 
-  // Match Hyperliquid's official Portfolio Value down to the cent!
   const accountValue = isUnified
     ? Number((spotUsdcTotal + perpAccountValue).toFixed(2))
     : Number(perpAccountValue.toFixed(2));
@@ -230,14 +253,16 @@ export async function fetchRealHlAccount(
     perpAccountValue: Number(perpAccountValue.toFixed(2)),
     spotUsdcTotal: Number(spotUsdcTotal.toFixed(2)),
     spotUsdcAvailable: Number(spotUsdcAvailable.toFixed(2)),
-    marginUsed: Number(state.marginSummary?.totalMarginUsed || 0),
+    marginUsed:
+      Number(state.marginSummary?.totalMarginUsed || 0) +
+      Number(xyzState?.marginSummary?.totalMarginUsed || 0),
     totalUpnl: Number(totalUpnl.toFixed(2)),
     builderApproved: BUILDER_ADDRESS === ZERO_ADDR || approvedFeeRate >= BUILDER_FEE_BPS * 10,
     approvedFeeRate,
     oneTapEnabled: localAgentMatchesOnChain,
     onChainAgentActive,
     positions,
-    openOrdersCount: (openOrders || []).length,
+    openOrdersCount: (openOrders || []).length + (Array.isArray(xyzOpenOrders) ? xyzOpenOrders.length : 0),
   };
 }
 
@@ -362,12 +387,46 @@ export async function fetchFastHlMids(): Promise<Record<string, number> | null> 
   return out;
 }
 
-/** Fetch user's real verified Hyperliquid L1 fills (matches Hyperdash / app.hyperliquid.xyz 100%) */
-export async function fetchRealHlFills(address: Address, limit = 40): Promise<LiveHlFill[]> {
+export interface CompletedHlTrade {
+  id: string;
+  coin: string;
+  side: "LONG" | "SHORT";
+  size: number;
+  exitPx: number;
+  grossPnl: number;
+  fee: number;
+  netPnl: number;
+  notionalUsd: number;
+  time: number;
+}
+
+export interface LiveHlLifetimeStats {
+  totalFills: number;
+  closedTradesCount: number;
+  winsCount: number;
+  winRatePct: number;
+  lifetimeGrossPnl: number;
+  lifetimeFees: number;
+  lifetimeNetPnl: number;
+  lifetimeVolumeUsd: number;
+  bestTrade: CompletedHlTrade | null;
+  completedTrades: CompletedHlTrade[];
+  rawFills: LiveHlFill[];
+}
+
+function normalizeHlCoinName(rawCoin: string): string {
+  const c = String(rawCoin || "").replace(/^xyz:/, "");
+  if (c === "GOLD") return "XAU";
+  if (c === "SILVER") return "XAG";
+  return c;
+}
+
+/** Fetch ALL-TIME verified Hyperliquid L1 fills & compute exact Lifetime PnL, Win Rate, Best Scalp & Fees! */
+export async function fetchRealHlLifetimeStats(address: Address): Promise<LiveHlLifetimeStats> {
   const raw = await hlInfoRaw<any[]>({ type: "userFills", user: address });
-  if (!Array.isArray(raw)) return [];
-  return raw.slice(0, limit).map((f) => ({
-    coin: String(f.coin || ""),
+  const list = Array.isArray(raw) ? raw : [];
+  const rawFills: LiveHlFill[] = list.map((f) => ({
+    coin: normalizeHlCoinName(f.coin),
     dir: String(f.dir || ""),
     px: Number(f.px || 0),
     sz: Number(f.sz || 0),
@@ -377,6 +436,76 @@ export async function fetchRealHlFills(address: Address, limit = 40): Promise<Li
     time: Number(f.time || 0),
     hash: String(f.hash || ""),
   }));
+
+  let lifetimeGrossPnl = 0;
+  let lifetimeFees = 0;
+  let lifetimeVolumeUsd = 0;
+
+  // Group closing fills that occurred within 2s on the same coin into clean round-trip Completed Trades
+  const grouped = new Map<string, CompletedHlTrade>();
+  for (const f of rawFills) {
+    lifetimeGrossPnl += f.closedPnl;
+    lifetimeFees += f.fee + f.builderFee;
+    lifetimeVolumeUsd += f.px * f.sz;
+
+    if (f.dir.startsWith("Close") || Math.abs(f.closedPnl) > 0) {
+      const bucket = Math.floor(f.time / 2500);
+      const key = `${f.coin}-${f.dir}-${bucket}`;
+      const prev = grouped.get(key);
+      const side: "LONG" | "SHORT" = f.dir.includes("Short") ? "SHORT" : "LONG";
+      if (prev) {
+        const totSz = prev.size + f.sz;
+        prev.exitPx = totSz > 0 ? (prev.exitPx * prev.size + f.px * f.sz) / totSz : f.px;
+        prev.size = Number(totSz.toPrecision(5));
+        prev.grossPnl = Number((prev.grossPnl + f.closedPnl).toFixed(4));
+        prev.fee = Number((prev.fee + f.fee + f.builderFee).toFixed(4));
+        prev.netPnl = Number((prev.grossPnl - prev.fee).toFixed(4));
+        prev.notionalUsd = Number((prev.notionalUsd + f.px * f.sz).toFixed(2));
+      } else {
+        const fee = Number((f.fee + f.builderFee).toFixed(4));
+        const gross = Number(f.closedPnl.toFixed(4));
+        grouped.set(key, {
+          id: `${f.coin}-${f.time}`,
+          coin: f.coin === "GOLD" ? "XAU" : f.coin === "SILVER" ? "XAG" : f.coin,
+          side,
+          size: f.sz,
+          exitPx: f.px,
+          grossPnl: gross,
+          fee,
+          netPnl: Number((gross - fee).toFixed(4)),
+          notionalUsd: Number((f.px * f.sz).toFixed(2)),
+          time: f.time,
+        });
+      }
+    }
+  }
+
+  const completedTrades = Array.from(grouped.values()).sort((a, b) => b.time - a.time);
+  const winsCount = completedTrades.filter((t) => t.grossPnl > 0).length;
+  const bestTrade = completedTrades.reduce<CompletedHlTrade | null>(
+    (best, cur) => (!best || cur.grossPnl > best.grossPnl ? cur : best),
+    null
+  );
+
+  return {
+    totalFills: rawFills.length,
+    closedTradesCount: completedTrades.length,
+    winsCount,
+    winRatePct: completedTrades.length ? Math.round((winsCount / completedTrades.length) * 100) : 0,
+    lifetimeGrossPnl: Number(lifetimeGrossPnl.toFixed(4)),
+    lifetimeFees: Number(lifetimeFees.toFixed(4)),
+    lifetimeNetPnl: Number((lifetimeGrossPnl - lifetimeFees).toFixed(4)),
+    lifetimeVolumeUsd: Number(lifetimeVolumeUsd.toFixed(2)),
+    bestTrade,
+    completedTrades: completedTrades.slice(0, 60),
+    rawFills: rawFills.slice(0, 60),
+  };
+}
+
+/** Fetch user's real verified Hyperliquid L1 fills (matches Hyperdash / app.hyperliquid.xyz 100%) */
+export async function fetchRealHlFills(address: Address, limit = 40): Promise<LiveHlFill[]> {
+  const stats = await fetchRealHlLifetimeStats(address);
+  return stats.rawFills.slice(0, limit);
 }
 
 /**
@@ -395,7 +524,7 @@ export async function fetchRealTradeSettlement(
   // Retry briefly so Hyperliquid's fill indexer has committed the just-closed IOC fill
   for (let attempt = 0; attempt < 3; attempt++) {
     const raw = await hlInfoRaw<any[]>({ type: "userFillsByTime", user: address, startTime });
-    fills = (Array.isArray(raw) ? raw : []).filter((f) => String(f.coin) === coin);
+    fills = (Array.isArray(raw) ? raw : []).filter((f) => normalizeHlCoinName(f.coin) === coin);
     const hasClosing = fills.some((f) => Math.abs(Number(f.closedPnl || 0)) > 0 || String(f.dir || "").startsWith("Close"));
     if (hasClosing) break;
     await new Promise((r) => setTimeout(r, 550));
@@ -447,11 +576,21 @@ export async function executeRealHlScalp(
   const isLong = plan.market.side === "LONG";
   const pxDec = plan.market.pxDecimals;
 
-  await exch.updateLeverage({
-    asset: plan.market.hlAssetIndex,
-    isCross: true,
-    leverage: plan.leverage,
-  });
+  const preferCross = !plan.market.hlOnlyIsolated;
+  try {
+    await exch.updateLeverage({
+      asset: plan.market.hlAssetIndex,
+      isCross: preferCross,
+      leverage: plan.leverage,
+    });
+  } catch {
+    // Fallback to isolated margin for HIP-3 assets that enforce noCross
+    await exch.updateLeverage({
+      asset: plan.market.hlAssetIndex,
+      isCross: false,
+      leverage: plan.leverage,
+    });
+  }
 
   const entryLimitPx = formatHlPrice(isLong ? plan.entryPx * 1.006 : plan.entryPx * 0.994, pxDec);
   const slTrigPx = formatHlPrice(plan.slPx, pxDec);
@@ -531,8 +670,14 @@ export async function closeRealHlPosition(
 
   // Cancel any leftover resting reduce-only SL/TP triggers for this coin so zero orphan orders remain!
   try {
-    const open = await hlInfo.frontendOpenOrders({ user: masterAddr });
-    const leftovers = (open || []).filter((o: any) => o.coin === pos.coin && o.reduceOnly);
+    const open = await hlInfoRaw<any[]>({
+      type: "frontendOpenOrders",
+      user: masterAddr,
+      ...(pos.assetIndex >= 100000 ? { dex: "xyz" } : {}),
+    });
+    const leftovers = (Array.isArray(open) ? open : []).filter(
+      (o: any) => normalizeHlCoinName(o.coin) === pos.coin && o.reduceOnly
+    );
     if (leftovers.length) {
       await exch.cancel({
         cancels: leftovers.map((o: any) => ({ a: pos.assetIndex, o: Number(o.oid) })),
@@ -557,9 +702,16 @@ export async function ratchetRealStopToBreakeven(
   const signer = getTradingSigner(address, walletClient);
   const exch = new ExchangeClient({ transport, wallet: signer });
   const isLong = pos.side === "LONG";
-  const open = await hlInfo.frontendOpenOrders({ user: address });
-  const oldSls = (open || []).filter(
-    (o: any) => o.coin === pos.coin && o.reduceOnly && String(o.orderType || "").toLowerCase().includes("stop")
+  const open = await hlInfoRaw<any[]>({
+    type: "frontendOpenOrders",
+    user: address,
+    ...(pos.assetIndex >= 100000 ? { dex: "xyz" } : {}),
+  });
+  const oldSls = (Array.isArray(open) ? open : []).filter(
+    (o: any) =>
+      normalizeHlCoinName(o.coin) === pos.coin &&
+      o.reduceOnly &&
+      String(o.orderType || "").toLowerCase().includes("stop")
   );
   const bePx = isLong ? pos.entryPx * 1.0008 : pos.entryPx * 0.9992;
   const trigStr = formatHlPrice(bePx, pxDecimals);
