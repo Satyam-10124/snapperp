@@ -54,7 +54,9 @@ import {
   closeRealLighterPosition,
   executeRealLighterScalp,
   fetchLiveLighterAccount,
+  isInvalidLighterKeyError,
   loadLighterCreds,
+  pickDeviceLighterKeyIndex,
   ratchetRealLighterBe,
   saveLighterCreds,
   type LighterCredentials,
@@ -863,6 +865,28 @@ export function App() {
     }
   }
 
+  async function recoverStaleLighterKey(avoidKeyIndex?: number): Promise<LighterCredentials | null> {
+    if (!walletAddress) return null;
+    clearLighterCreds(walletAddress);
+    setLighterCreds(null);
+    if (!walletClient || !lighterAccount?.accountIndex) {
+      toast.error("Lighter session key expired — tap Enable 1-Tap in Wallet to refresh (free, 0 gas).");
+      setTab("wallet");
+      return null;
+    }
+    toast("Refreshing your Lighter 1-Tap key on this device (1 free signature)...");
+    const freshSlot = pickDeviceLighterKeyIndex(avoidKeyIndex);
+    const { creds } = await activateLighterOneTapSession(
+      walletClient,
+      walletAddress,
+      lighterAccount.accountIndex,
+      freshSlot,
+      walletSession?.provider ?? null
+    );
+    setLighterCreds(creds);
+    return creds;
+  }
+
   async function handleActivateLighterOneTap() {
     if (!walletClient || !walletAddress) {
       setConnectModalOpen(true);
@@ -881,7 +905,7 @@ export function App() {
         walletClient,
         walletAddress,
         lighterAccount.accountIndex,
-        42,
+        pickDeviceLighterKeyIndex(lighterCreds?.apiKeyIndex),
         walletSession?.provider ?? null
       );
       setLighterCreds(creds);
@@ -1207,12 +1231,29 @@ export function App() {
       }
 
       if (liveVenue === "lighter") {
-        if (!lighterCreds) {
-          toast("Add your trading-only Lighter API key in Wallet & Funds to scalp with 0.00% fees!");
-          setTab("wallet");
-          return;
+        let activeCreds = lighterCreds;
+        if (!activeCreds) {
+          if (walletClient && lighterAccount?.accountIndex) {
+            activeCreds = await recoverStaleLighterKey();
+          }
+          if (!activeCreds) {
+            toast("Enable your 1-Tap Lighter trading key in Wallet & Funds to scalp with 0.00% fees!");
+            setTab("wallet");
+            return;
+          }
         }
-        const ltFill = await executeRealLighterScalp(lighterCreds, plan);
+        let ltFill;
+        try {
+          ltFill = await executeRealLighterScalp(activeCreds, plan);
+        } catch (execErr) {
+          if (isInvalidLighterKeyError(execErr)) {
+            const refreshed = await recoverStaleLighterKey(activeCreds.apiKeyIndex);
+            if (!refreshed) return;
+            ltFill = await executeRealLighterScalp(refreshed, plan);
+          } else {
+            throw execErr;
+          }
+        }
         if (activeUser) {
           const actualNotional = Number((ltFill.filledSz * ltFill.avgPx).toFixed(2));
           const res = await createDbSnap(activeUser.id, {
@@ -1425,7 +1466,18 @@ export function App() {
       );
       const tpPx =
         matching?.tpPx || (pos.side === "LONG" ? pos.avgEntry * 1.016 : pos.avgEntry * 0.984);
-      const res = await ratchetRealLighterBe(lighterCreds, pos, tpPx);
+      let res;
+      try {
+        res = await ratchetRealLighterBe(lighterCreds, pos, tpPx);
+      } catch (rErr) {
+        if (isInvalidLighterKeyError(rErr)) {
+          const refreshed = await recoverStaleLighterKey(lighterCreds.apiKeyIndex);
+          if (!refreshed) return;
+          res = await ratchetRealLighterBe(refreshed, pos, tpPx);
+        } else {
+          throw rErr;
+        }
+      }
       if (matching) {
         const updated = await lockDbSnapBe(matching.id, res.newSlPx);
         if (updated) applySession(updated.session);
@@ -1491,7 +1543,19 @@ export function App() {
     }
     setBusyAction(`lt-close-${pos.symbol}`);
     try {
-      const { exitPx } = await closeRealLighterPosition(lighterCreds, pos, execMarkPx);
+      let closeRes;
+      try {
+        closeRes = await closeRealLighterPosition(lighterCreds, pos, execMarkPx);
+      } catch (cErr) {
+        if (isInvalidLighterKeyError(cErr)) {
+          const refreshed = await recoverStaleLighterKey(lighterCreds.apiKeyIndex);
+          if (!refreshed) return;
+          closeRes = await closeRealLighterPosition(refreshed, pos, execMarkPx);
+        } else {
+          throw cErr;
+        }
+      }
+      const { exitPx } = closeRes;
       const pnlUsd = Number(
         ((pos.side === "LONG" ? exitPx - pos.avgEntry : pos.avgEntry - exitPx) * pos.size).toFixed(4)
       );

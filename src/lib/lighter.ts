@@ -77,6 +77,28 @@ export function clearLighterCreds(walletAddress: string | null): void {
   }
 }
 
+/**
+ * Picks a per-device unique Lighter trading-only API key index (43..248) so activating on
+ * Phone & Desktop never overwrites the same slot #42 and causes code=21120 invalid signature.
+ */
+export function pickDeviceLighterKeyIndex(avoidIndex?: number): number {
+  const minSlot = 43;
+  const maxSlot = 248;
+  let slot = minSlot + Math.floor(Math.random() * (maxSlot - minSlot + 1));
+  if (avoidIndex != null && slot === avoidIndex) {
+    slot = slot < maxSlot ? slot + 1 : minSlot;
+  }
+  return slot;
+}
+
+export function isInvalidLighterKeyError(err: unknown): boolean {
+  if (!err || typeof err !== "object") return false;
+  const e = err as { code?: string; message?: string };
+  if (e.code === "INVALID_API_KEY") return true;
+  const msg = String(e.message || "");
+  return /21120|invalid signature|INVALID_API_KEY|session key expired/i.test(msg);
+}
+
 const LIGHTER_PUBLIC_REST = "https://mainnet.zklighter.elliot.ai";
 
 function parseLighterAccountPayload(j: any): LiveLighterAccountState {
@@ -176,7 +198,9 @@ export async function executeRealLighterScalp(
   });
   const json = await res.json();
   if (!res.ok || !json.ok) {
-    throw new Error(json?.error || "Lighter 0%-fee scalp failed");
+    const err = new Error(json?.error || "Lighter 0%-fee scalp failed") as Error & { code?: string };
+    if (json?.code) err.code = String(json.code);
+    throw err;
   }
   return {
     avgPx: Number(json.avgPx || plan.entryPx),
@@ -206,7 +230,9 @@ export async function closeRealLighterPosition(
   });
   const json = await res.json();
   if (!res.ok || !json.ok) {
-    throw new Error(json?.error || "Lighter close failed");
+    const err = new Error(json?.error || "Lighter close failed") as Error & { code?: string };
+    if (json?.code) err.code = String(json.code);
+    throw err;
   }
   return {
     exitPx: Number(json.exitPx || markPx || pos.avgEntry),
@@ -237,7 +263,9 @@ export async function ratchetRealLighterBe(
   });
   const json = await res.json();
   if (!res.ok || !json.ok) {
-    throw new Error(json?.error || "Lighter BE+ ratchet failed");
+    const err = new Error(json?.error || "Lighter BE+ ratchet failed") as Error & { code?: string };
+    if (json?.code) err.code = String(json.code);
+    throw err;
   }
   return { newSlPx, txHash: String(json.txHash || "") };
 }

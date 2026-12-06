@@ -1231,7 +1231,7 @@ async function computeUnifiedWalls() {
       return Math.abs(b.pillarScore) - Math.abs(a.pillarScore);
     });
 
-    wallsCache = { updatedAt: new Date().toISOString(), engine: "5-Pillar Quant v6.3.0", macro, markets, mids };
+    wallsCache = { updatedAt: new Date().toISOString(), engine: "5-Pillar Quant v6.3.1", macro, markets, mids };
     wallsCacheAt = Date.now();
     return wallsCache;
   })().finally(() => {
@@ -1694,7 +1694,7 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, {
         ok: true,
         service: "snapperp",
-        engine: "5-Pillar Quant v6.3.0",
+        engine: "5-Pillar Quant v6.3.1",
         lighterWorker: lighterWorkerState.ready ? "warm" : "cold",
         assets: WATCH_ASSETS.length,
         variants: WATCH_ASSETS.length * 8,
